@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FB Page Manager</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#1a1a2e;color:#e0e0e0;min-height:100vh}
+.header{background:#16213e;padding:16px 24px;display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0f3460}
+.header h1{font-size:1.4em;color:#e94560}
+.header .stats{display:flex;gap:20px;font-size:0.85em;color:#888}
+.header .stats span{color:#e0e0e0;font-weight:600}
+.container{display:flex;min-height:calc(100vh - 60px)}
+.sidebar{width:300px;background:#16213e;padding:16px;border-right:1px solid #0f3460;overflow-y:auto}
+.sidebar h2{font-size:0.9em;color:#888;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px}
+.client-list{display:flex;flex-direction:column;gap:8px}
+.client-card{background:#1a1a2e;border:1px solid #0f3460;border-radius:8px;padding:12px;cursor:pointer;transition:all 0.2s}
+.client-card:hover{border-color:#e94560}
+.client-card.active{border-color:#e94560;background:#0f3460}
+.client-card .name{font-weight:600;font-size:1em}
+.client-card .cat{font-size:0.75em;color:#888;margin-top:2px}
+.client-card .badge{display:inline-block;padding:2px 8px;border-radius:4px;font-size:0.7em;margin-top:6px}
+.badge.active{background:#1b4332;color:#52b788}
+.badge.paused{background:#3d0000;color:#e94560}
+.add-btn{width:100%;padding:10px;background:#0f3460;border:2px dashed #444;border-radius:8px;color:#888;cursor:pointer;font-size:0.9em;margin-bottom:16px;transition:all 0.2s}
+.add-btn:hover{border-color:#e94560;color:#e94560}
+.main{flex:1;padding:24px;overflow-y:auto}
+.card{background:#16213e;border-radius:12px;padding:20px;margin-bottom:16px;border:1px solid #0f3460}
+.card h3{color:#e94560;margin-bottom:12px;font-size:1.1em}
+.card h4{color:#888;margin:16px 0 8px;font-size:0.9em;text-transform:uppercase;letter-spacing:0.5px}
+.form-group{margin-bottom:12px}
+.form-group label{display:block;font-size:0.8em;color:#888;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.5px}
+.form-group input,.form-group textarea,.form-group select{width:100%;padding:10px;background:#1a1a2e;border:1px solid #0f3460;border-radius:6px;color:#e0e0e0;font-size:0.95em}
+.form-group input:focus,.form-group textarea:focus{border-color:#e94560;outline:none}
+.form-group textarea{resize:vertical;min-height:60px}
+.form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.btn{padding:10px 20px;border:none;border-radius:6px;cursor:pointer;font-size:0.9em;font-weight:600;transition:all 0.2s}
+.btn-primary{background:#e94560;color:#fff}
+.btn-primary:hover{background:#c73650}
+.btn-secondary{background:#0f3460;color:#e0e0e0}
+.btn-secondary:hover{background:#1a4a7a}
+.btn-danger{background:#3d0000;color:#e94560;border:1px solid #e94560}
+.btn-danger:hover{background:#e94560;color:#fff}
+.btn-success{background:#1b4332;color:#52b788;border:1px solid #52b788}
+.btn-success:hover{background:#52b788;color:#1a1a2e}
+.btn-small{padding:6px 12px;font-size:0.8em}
+.btn-group{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.posts-list{max-height:400px;overflow-y:auto}
+.post-item{background:#1a1a2e;border-radius:8px;padding:12px;margin-bottom:8px;border:1px solid #0f3460}
+.post-item .meta{display:flex;justify-content:space-between;font-size:0.75em;color:#888;margin-bottom:6px}
+.post-item .meta .type{text-transform:uppercase;padding:2px 6px;border-radius:3px;font-weight:600}
+.type.tech_tip{background:#1a3a5a;color:#5dade2}
+.type.promo{background:#3d1a1a;color:#e94560}
+.type.engagement{background:#1a3d1a;color:#52b788}
+.type.story{background:#3d3d1a;color:#f0c040}
+.type.myth{background:#2d1a3d;color:#b070e0}
+.type.manual{background:#1a2a3a;color:#70a0c0}
+.type.general{background:#2a2a2a;color:#a0a0a0}
+.post-item .msg{font-size:0.9em;line-height:1.4;white-space:pre-wrap}
+.post-item .eng{display:flex;gap:12px;font-size:0.8em;color:#888;margin-top:6px}
+.engagement-bar{display:flex;gap:16px;padding:12px 0}
+.eng-item{text-align:center}
+.eng-item .num{font-size:1.5em;font-weight:700;color:#e94560}
+.eng-item .label{font-size:0.7em;color:#888;text-transform:uppercase}
+.empty-state{text-align:center;padding:40px;color:#555;font-size:0.9em}
+.modal-overlay{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:100}
+.modal{background:#16213e;border-radius:12px;padding:24px;max-width:600px;width:90%;max-height:80vh;overflow-y:auto;border:1px solid #0f3460}
+.modal h3{margin-bottom:16px;color:#e94560}
+.modal h4{margin:12px 0 8px;color:#888;font-size:0.85em}
+.checkbox-group{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.checkbox-group input{width:auto}
+.pause-banner{background:#3d0000;border:1px solid #e94560;border-radius:8px;padding:12px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center}
+.pause-banner span{color:#e94560;font-weight:600}
+.personality-card{background:#1a1a2e;border:1px solid #0f3460;border-radius:8px;padding:12px;margin-bottom:8px;cursor:pointer;transition:all 0.2s}
+.personality-card:hover{border-color:#e94560}
+.personality-card.selected{border-color:#e94560;background:#0f3460}
+.personality-card .p-name{font-weight:600;font-size:0.95em}
+.personality-card .p-desc{font-size:0.8em;color:#888;margin-top:4px}
+.personality-card .p-tone{font-size:0.75em;color:#666;margin-top:4px}
+.suggested-badge{display:inline-block;background:#1b4332;color:#52b788;padding:2px 8px;border-radius:4px;font-size:0.7em;margin-left:8px}
+.content-pool-item{background:#1a1a2e;border-radius:8px;padding:12px;margin-bottom:8px;border:1px solid #0f3460;display:flex;justify-content:space-between;align-items:flex-start}
+.content-pool-item .pool-msg{font-size:0.85em;line-height:1.4;flex:1;white-space:pre-wrap;max-height:100px;overflow:hidden}
+.content-pool-item .pool-actions{display:flex;gap:4px;margin-left:12px;flex-shrink:0}
+.tabs{display:flex;gap:4px;margin-bottom:16px}
+.tab{padding:8px 16px;background:#1a1a2e;border:1px solid #0f3460;border-radius:6px 6px 0 0;color:#888;cursor:pointer;font-size:0.85em}
+.tab.active{background:#0f3460;color:#e0e0e0;border-bottom-color:#0f3460}
+.tab-content{display:none}
+.tab-content.active{display:block}
+.manual-post-box{background:#1a1a2e;border-radius:8px;padding:16px;border:1px solid #0f3460}
+.manual-post-box textarea{min-height:120px;font-size:0.95em}
+.safety-notice{font-size:0.75em;color:#555;margin-top:8px}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📘 FB Page Manager</h1>
+  <div class="stats" id="headerStats">
+    <div>Clients: <span id="totalClients">0</span></div>
+    <div>Total Posts: <span id="totalPosts">0</span></div>
+    <div>Total Replies: <span id="totalReplies">0</span></div>
+  </div>
+</div>
+
+<div class="container">
+  <div class="sidebar">
+    <button class="add-btn" onclick="showAddClient()">+ Add Client Page</button>
+    <h2>Client Pages</h2>
+    <div class="client-list" id="clientList"></div>
+  </div>
+
+  <div class="main" id="mainContent">
+    <div class="empty-state">
+      <p>Select a client from the sidebar to manage their page</p>
+      <p style="margin-top:8px">or click "Add Client Page" to get started</p>
+    </div>
+  </div>
+</div>
+
+<!-- Add Client Modal -->
+<div class="modal-overlay" id="addModal" style="display:none">
+  <div class="modal" style="max-width:550px">
+    <h3>Add New Client Page</h3>
+    
+    <div style="display:flex;gap:8px;margin-bottom:16px">
+      <button class="btn btn-primary" id="tabQuick" onclick="switchAddTab('quick')" style="flex:1">⚡ Quick Connect</button>
+      <button class="btn btn-secondary" id="tabManual" onclick="switchAddTab('manual')" style="flex:1">Manual Entry</button>
+    </div>
+
+    <!-- Quick Connect Tab -->
+    <div id="tabQuickContent">
+      <p style="font-size:0.85em;color:#888;margin-bottom:12px">Paste a short-lived user token from Facebook Graph API Explorer. We'll automatically exchange it for a permanent Page Access Token.</p>
+      <div class="form-group">
+        <label>Short-Lived User Token</label>
+        <textarea id="quickToken" placeholder="Paste token from Graph API Explorer..." style="min-height:80px"></textarea>
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-primary" onclick="quickConnect()">🔗 Connect & Get Pages</button>
+        <button class="btn btn-secondary" onclick="hideModal('addModal')">Cancel</button>
+      </div>
+      <div id="quickResults" style="margin-top:12px;display:none">
+        <p style="font-size:0.85em;color:#52b788;margin-bottom:8px">✅ Select a page to add:</p>
+        <div id="quickPages"></div>
+      </div>
+    </div>
+
+    <!-- Manual Entry Tab -->
+    <div id="tabManualContent" style="display:none">
+      <div class="form-group">
+        <label>Client / Page Name</label>
+        <input type="text" id="newName" placeholder="e.g. PDH Web Development">
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Category</label>
+          <input type="text" id="newCat" placeholder="e.g. Web Development">
+        </div>
+        <div class="form-group">
+          <label>Website</label>
+          <input type="text" id="newWebsite" placeholder="e.g. https://example.com">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Facebook Page ID</label>
+        <input type="text" id="newPageId" placeholder="e.g. 1485703425049521">
+      </div>
+      <div class="form-group">
+        <label>Page Access Token</label>
+        <textarea id="newToken" placeholder="Paste the page access token here..."></textarea>
+      </div>
+      <div class="form-group">
+        <label>Posts Per Day</label>
+        <select id="newPostsPerDay">
+          <option value="1">1 per day</option>
+          <option value="2">2 per day</option>
+          <option value="3" selected>3 per day</option>
+          <option value="4">4 per day</option>
+        </select>
+      </div>
+      <div id="personalitySuggest" style="display:none;margin-bottom:12px">
+        <div class="personality-card selected" id="suggestedPersonalityCard">
+          <div class="p-name" id="suggestedPersonalityName"></div>
+          <div class="p-desc" id="suggestedPersonalityDesc"></div>
+          <div style="margin-top:4px"><span class="suggested-badge">✨ Auto-suggested based on category</span></div>
+        </div>
+        <button class="btn btn-small btn-secondary" onclick="showPersonalityPicker()" style="margin-top:8px">Change personality</button>
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-primary" onclick="addClient()">Add Client</button>
+        <button class="btn btn-secondary" onclick="hideModal('addModal')">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Personality Picker Modal -->
+<div class="modal-overlay" id="personalityModal" style="display:none">
+  <div class="modal">
+    <h3>Choose Personality</h3>
+    <p style="font-size:0.85em;color:#888;margin-bottom:12px">This determines the tone and style of auto-generated posts.</p>
+    <div id="personalityList"></div>
+    <div class="btn-group">
+      <button class="btn btn-secondary" onclick="hideModal('personalityModal')">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Content Pool Modal -->
+<div class="modal-overlay" id="contentPoolModal" style="display:none">
+  <div class="modal" style="max-width:650px">
+    <h3>Content Pools</h3>
+    <p style="font-size:0.85em;color:#888;margin-bottom:12px">Client-specific posts override personality defaults. If empty, personality templates are used.</p>
+    
+    <div class="tabs">
+      <div class="tab active" onclick="switchPoolTab('client')">Client Posts</div>
+      <div class="tab" onclick="switchPoolTab('personality')">Personality Templates</div>
+    </div>
+
+    <div id="poolTabClient" class="tab-content active">
+      <div id="clientPoolList"></div>
+      <div style="margin-top:12px">
+        <h4>Add New Post</h4>
+        <div class="form-group">
+          <label>Name / Label</label>
+          <input type="text" id="poolName" placeholder="e.g. Summer promo post">
+        </div>
+        <div class="form-group">
+          <label>Content Type</label>
+          <select id="poolType">
+            <option value="general">General</option>
+            <option value="story">Story</option>
+            <option value="engagement">Engagement</option>
+            <option value="promo">Promo</option>
+            <option value="tech_tip">Tech Tip</option>
+            <option value="myth">Myth Buster</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Message</label>
+          <textarea id="poolMessage" placeholder="Write the post content..." style="min-height:100px"></textarea>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Hashtags</label>
+            <input type="text" id="poolHashtags" placeholder="#WebDesign #UKBusiness">
+          </div>
+          <div class="form-group">
+            <label>Link (first comment)</label>
+            <input type="text" id="poolLink" placeholder="https://example.com">
+          </div>
+        </div>
+        <p class="safety-notice">⚠️ All content is checked against Facebook Community Standards before posting</p>
+        <button class="btn btn-primary" onclick="addContentPool()">+ Add to Pool</button>
+      </div>
+    </div>
+
+    <div id="poolTabPersonality" class="tab-content">
+      <p style="font-size:0.85em;color:#888;margin-bottom:8px">These are the default templates for this client's personality. They're used when no client-specific posts are available.</p>
+      <div id="personalityPoolList"></div>
+    </div>
+
+    <div class="btn-group">
+      <button class="btn btn-secondary" onclick="hideModal('contentPoolModal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Manual Post Modal -->
+<div class="modal-overlay" id="manualPostModal" style="display:none">
+  <div class="modal">
+    <h3>Write a Post</h3>
+    <div class="manual-post-box">
+      <div class="form-group">
+        <label>Post Content</label>
+        <textarea id="manualPostContent" placeholder="Write something natural and human..." style="min-height:150px"></textarea>
+      </div>
+      <p class="safety-notice">⚠️ Content is checked against Facebook Community Standards. No hate speech, scams, misinformation, or spam patterns.</p>
+      <div class="btn-group">
+        <button class="btn btn-primary" onclick="submitManualPost()">📝 Post Now</button>
+        <button class="btn btn-secondary" onclick="hideModal('manualPostModal')">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let clients = [];
+let selectedClient = null;
+let personalities = [];
+let suggestedPid = null;
+
+// Load personalities on startup
+fetch('/api/personalities').then(r => r.json()).then(data => { personalities = data; });
+
+function switchAddTab(tab) {
+  document.getElementById('tabQuickContent').style.display = tab === 'quick' ? 'block' : 'none';
+  document.getElementById('tabManualContent').style.display = tab === 'manual' ? 'block' : 'none';
+  document.getElementById('tabQuick').className = tab === 'quick' ? 'btn btn-primary' : 'btn btn-secondary';
+  document.getElementById('tabManual').className = tab === 'manual' ? 'btn btn-primary' : 'btn btn-secondary';
+  document.getElementById('quickResults').style.display = 'none';
+}
+
+function quickConnect() {
+  const token = document.getElementById('quickToken').value.trim();
+  if (!token) { alert('Please paste a token'); return; }
+  
+  const btn = document.querySelector('#tabQuickContent .btn-primary');
+  btn.textContent = '⏳ Connecting...';
+  btn.disabled = true;
+  
+  fetch('/api/exchange-token', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({token: token})
+  })
+  .then(r => r.json())
+  .then(data => {
+    btn.textContent = '🔗 Connect & Get Pages';
+    btn.disabled = false;
+    
+    if (data.error) {
+      alert('Error: ' + data.error);
+      return;
+    }
+    
+    const results = document.getElementById('quickResults');
+    const pagesDiv = document.getElementById('quickPages');
+    results.style.display = 'block';
+    
+    pagesDiv.innerHTML = data.pages.map(p => `
+      <div class="client-card" onclick="addQuickPage('${p.id}', '${p.access_token.replace(/'/g, "\\'")}', '${p.name.replace(/'/g, "\\'")}', '${(p.category||'').replace(/'/g, "\\'")}')" style="margin-bottom:8px">
+        <div class="name">${escapeHtml(p.name)}</div>
+        <div class="cat">${escapeHtml(p.category || 'No category')} • ID: ${p.id}</div>
+        <div style="font-size:0.7em;color:#555;margin-top:4px">Permissions: ${(p.tasks||[]).join(', ')}</div>
+      </div>
+    `).join('');
+  })
+  .catch(err => {
+    btn.textContent = '🔗 Connect & Get Pages';
+    btn.disabled = false;
+    alert('Error: ' + err);
+  });
+}
+
+function addQuickPage(pageId, pageToken, name, category) {
+  const data = {
+    name: name,
+    page_id: pageId,
+    page_token: pageToken,
+    category: category,
+    notes: 'Added via Quick Connect',
+    post_settings: {
+      posts_per_day: 3,
+      morning_hour: 9, lunch_hour: 13, evening_hour: 19,
+      content_mix: { tech_tip: 40, engagement: 30, promo: 30 }
+    }
+  };
+  
+  fetch('/api/clients', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(data)
+  })
+  .then(r => r.json())
+  .then(result => {
+    hideModal('addModal');
+    document.getElementById('quickToken').value = '';
+    document.getElementById('quickResults').style.display = 'none';
+    loadClients();
+    alert('✅ ' + name + ' added! Personality auto-selected.');
+  })
+  .catch(err => alert('Error adding client: ' + err));
+}
+
+// Auto-suggest personality when category/website changes
+function checkPersonalitySuggestion() {
+  const cat = document.getElementById('newCat').value.trim();
+  const web = document.getElementById('newWebsite').value.trim();
+  if (!cat && !web) {
+    document.getElementById('personalitySuggest').style.display = 'none';
+    return;
+  }
+  fetch('/api/personalities/suggest', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({category: cat, website: web})
+  })
+  .then(r => r.json())
+  .then(data => {
+    suggestedPid = data.personality_id;
+    const p = data.personality;
+    document.getElementById('suggestedPersonalityName').textContent = p.name;
+    document.getElementById('suggestedPersonalityDesc').textContent = p.description;
+    document.getElementById('personalitySuggest').style.display = 'block';
+  });
+}
+
+// Attach listeners for auto-suggest
+document.getElementById('newCat')?.addEventListener('blur', checkPersonalitySuggestion);
+document.getElementById('newWebsite')?.addEventListener('blur', checkPersonalitySuggestion);
+
+function showPersonalityPicker() {
+  const list = document.getElementById('personalityList');
+  list.innerHTML = personalities.map(p => `
+    <div class="personality-card ${p.id === suggestedPid ? 'selected' : ''}" onclick="selectPersonality(${p.id})">
+      <div class="p-name">${escapeHtml(p.name)} ${p.id === suggestedPid ? '<span class="suggested-badge">✨ Suggested</span>' : ''}</div>
+      <div class="p-desc">${escapeHtml(p.description)}</div>
+      <div class="p-tone">Tone: ${escapeHtml(p.tone)} • Emoji: ${escapeHtml(p.emoji_level)}</div>
+    </div>
+  `).join('');
+  document.getElementById('personalityModal').style.display = 'flex';
+}
+
+function selectPersonality(pid) {
+  suggestedPid = pid;
+  const p = personalities.find(x => x.id === pid);
+  document.getElementById('suggestedPersonalityName').textContent = p.name;
+  document.getElementById('suggestedPersonalityDesc').textContent = p.description;
+  hideModal('personalityModal');
+}
+
+function loadClients() {
+  fetch('/api/clients').then(r => r.json()).then(data => {
+    clients = data;
+    renderClientList();
+    updateHeaderStats();
+    if (selectedClient) {
+      const still = clients.find(c => c.id === selectedClient.id);
+      if (still) { selectedClient = still; renderClientDetail(); }
+      else { selectedClient = null; document.getElementById('mainContent').innerHTML = emptyState(); }
+    }
+  });
+}
+
+function emptyState() {
+  return '<div class="empty-state"><p>Select a client from the sidebar</p><p style="margin-top:8px">or click "Add Client Page" to get started</p></div>';
+}
+
+function renderClientList() {
+  const el = document.getElementById('clientList');
+  if (!clients.length) {
+    el.innerHTML = '<div style="color:#555;font-size:0.85em;text-align:center;padding:20px">No clients yet. Add one to get started.</div>';
+    return;
+  }
+  el.innerHTML = clients.map(c => {
+    const pName = c.personality_id ? (personalities.find(p => p.id === c.personality_id)?.name || 'Custom') : 'None';
+    return `
+    <div class="client-card ${selectedClient && selectedClient.id === c.id ? 'active' : ''}" onclick="selectClient(${c.id})">
+      <div class="name">${escapeHtml(c.name)}</div>
+      <div class="cat">${escapeHtml(c.category || 'No category')}</div>
+      <div style="font-size:0.7em;color:#666;margin-top:2px">🎭 ${escapeHtml(pName)}</div>
+      <span class="badge ${c.active && !c.paused ? 'active' : 'paused'}">${c.paused ? '⏸ Paused' : '● Active'}</span>
+    </div>
+  `}).join('');
+}
+
+function selectClient(id) {
+  selectedClient = clients.find(c => c.id === id);
+  renderClientList();
+  renderClientDetail();
+}
+
+function updateHeaderStats() {
+  document.getElementById('totalClients').textContent = clients.length;
+  fetch('/api/stats').then(r => r.json()).then(data => {
+    let tp = 0, tr = 0;
+    Object.values(data).forEach(s => { tp += s.total_posts || 0; tr += s.total_replies || 0; });
+    document.getElementById('totalPosts').textContent = tp;
+    document.getElementById('totalReplies').textContent = tr;
+  });
+}
+
+function getPersonalityName(pid) {
+  if (!pid) return 'None set';
+  const p = personalities.find(x => x.id === pid);
+  return p ? p.name : 'Unknown';
+}
+
+function renderClientDetail() {
+  const c = selectedClient;
+  if (!c) return;
+
+  const settings = c.post_settings || {};
+  const pName = getPersonalityName(c.personality_id);
+
+  let pauseBanner = '';
+  if (c.paused) {
+    pauseBanner = `<div class="pause-banner"><span>This client is paused — no posts are being published</span><button class="btn btn-success" onclick="togglePause(${c.id})">▶ Resume</button></div>`;
+  }
+
+  document.getElementById('mainContent').innerHTML = `
+    ${pauseBanner}
+    
+    <div class="card">
+      <h3>📊 Overview</h3>
+      <div class="engagement-bar" id="stats-${c.id}">
+        <div class="eng-item"><div class="num">-</div><div class="label">Posts</div></div>
+        <div class="eng-item"><div class="num">-</div><div class="label">Likes</div></div>
+        <div class="eng-item"><div class="num">-</div><div class="label">Comments</div></div>
+        <div class="eng-item"><div class="num">-</div><div class="label">Shares</div></div>
+        <div class="eng-item"><div class="num">-</div><div class="label">Replies</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>⚙️ Settings</h3>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Name</label>
+          <input type="text" id="setName" value="${escapeHtml(c.name)}">
+        </div>
+        <div class="form-group">
+          <label>Category</label>
+          <input type="text" id="setCat" value="${escapeHtml(c.category || '')}">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Website</label>
+        <input type="text" id="setWebsite" value="${escapeHtml(c.website || '')}" placeholder="https://example.com">
+      </div>
+      <div class="form-group">
+        <label>Notes</label>
+        <textarea id="setNotes" style="min-height:50px">${escapeHtml(c.notes || '')}</textarea>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Page ID</label>
+          <input type="text" id="setPageId" value="${c.page_id}">
+        </div>
+        <div class="form-group">
+          <label>Posts Per Day</label>
+          <select id="setPostsPerDay">
+            <option value="1" ${settings.posts_per_day == 1 ? 'selected' : ''}>1</option>
+            <option value="2" ${settings.posts_per_day == 2 ? 'selected' : ''}>2</option>
+            <option value="3" ${settings.posts_per_day == 3 ? 'selected' : ''}>3</option>
+            <option value="4" ${settings.posts_per_day == 4 ? 'selected' : ''}>4</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Page Access Token</label>
+        <input type="text" id="setToken" value="${c.page_token}">
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-primary" onclick="saveClient()">💾 Save Changes</button>
+        <button class="btn btn-secondary" onclick="showManualPostModal(${c.id})">📝 Write Post</button>
+        <button class="btn btn-secondary" onclick="testPost(${c.id})">🎲 Auto Post</button>
+        <button class="btn btn-secondary" onclick="checkReplies(${c.id})">💬 Check Replies</button>
+        <button class="btn ${c.paused ? 'btn-success' : 'btn-secondary'}" onclick="togglePause(${c.id})">${c.paused ? '▶ Resume' : '⏸ Pause'}</button>
+        <button class="btn btn-danger" onclick="deleteClient(${c.id})">🗑 Delete</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>🎭 Personality: ${escapeHtml(pName)}</h3>
+      <p style="font-size:0.85em;color:#888;margin-bottom:12px">This controls the tone and style of auto-generated posts. Client-specific content pools override these defaults.</p>
+      <div class="btn-group">
+        <button class="btn btn-secondary" onclick="showEditPersonality(${c.id})">Change Personality</button>
+        <button class="btn btn-secondary" onclick="showContentPools(${c.id})">📋 Manage Content Pools</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>📋 Recent Posts</h3>
+      <div class="posts-list" id="posts-${c.id}">
+        <div style="color:#555;text-align:center;padding:20px">Loading...</div>
+      </div>
+    </div>
+  `;
+
+  loadClientStats(c.id);
+  loadClientPosts(c.id);
+}
+
+function showEditPersonality(clientId) {
+  const list = document.getElementById('personalityList');
+  list.innerHTML = personalities.map(p => `
+    <div class="personality-card ${p.id === selectedClient.personality_id ? 'selected' : ''}" onclick="setClientPersonality(${clientId}, ${p.id})">
+      <div class="p-name">${escapeHtml(p.name)}</div>
+      <div class="p-desc">${escapeHtml(p.description)}</div>
+      <div class="p-tone">Tone: ${escapeHtml(p.tone)} • Emoji: ${escapeHtml(p.emoji_level)}</div>
+    </div>
+  `).join('');
+  document.getElementById('personalityModal').style.display = 'flex';
+}
+
+function setClientPersonality(clientId, pid) {
+  fetch(`/api/clients/${clientId}/personality`, {
+    method: 'PUT',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({personality_id: pid})
+  })
+  .then(() => {
+    hideModal('personalityModal');
+    loadClients();
+  });
+}
+
+function showContentPools(clientId) {
+  loadClientPools(clientId);
+  loadPersonalityPools(selectedClient.personality_id);
+  document.getElementById('contentPoolModal').style.display = 'flex';
+}
+
+function switchPoolTab(tab) {
+  document.querySelectorAll('#contentPoolModal .tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('#contentPoolModal .tab-content').forEach(t => t.classList.remove('active'));
+  event.target.classList.add('active');
+  document.getElementById(tab === 'client' ? 'poolTabClient' : 'poolTabPersonality').classList.add('active');
+}
+
+function loadClientPools(clientId) {
+  fetch(`/api/content-pools?client_id=${clientId}`).then(r => r.json()).then(data => {
+    const el = document.getElementById('clientPoolList');
+    if (!data.length) {
+      el.innerHTML = '<div style="color:#555;text-align:center;padding:16px;font-size:0.85em">No client-specific posts. Personality templates will be used.</div>';
+      return;
+    }
+    el.innerHTML = data.map(p => `
+      <div class="content-pool-item">
+        <div style="flex:1">
+          <div style="font-size:0.75em;color:#888;margin-bottom:4px">${escapeHtml(p.name)} <span class="type ${p.content_type}">${p.content_type}</span></div>
+          <div class="pool-msg">${escapeHtml(p.message)}</div>
+        </div>
+        <div class="pool-actions">
+          <button class="btn btn-small btn-danger" onclick="deletePool(${p.id})">✕</button>
+        </div>
+      </div>
+    `).join('');
+  });
+}
+
+function loadPersonalityPools(personalityId) {
+  if (!personalityId) {
+    document.getElementById('personalityPoolList').innerHTML = '<div style="color:#555;text-align:center;padding:16px">No personality selected</div>';
+    return;
+  }
+  fetch(`/api/content-pools?personality_id=${personalityId}`).then(r => r.json()).then(data => {
+    const el = document.getElementById('personalityPoolList');
+    if (!data.length) {
+      // Show built-in templates info
+      const p = personalities.find(x => x.id === personalityId);
+      el.innerHTML = `<div style="color:#888;font-size:0.85em;padding:16px">Using built-in templates for <strong>${escapeHtml(p?.name || 'this personality')}</strong>. These are defined in the personality engine and rotate automatically.</div>`;
+      return;
+    }
+    el.innerHTML = data.map(p => `
+      <div class="content-pool-item">
+        <div class="pool-msg">${escapeHtml(p.message)}</div>
+      </div>
+    `).join('');
+  });
+}
+
+function addContentPool() {
+  const data = {
+    client_id: selectedClient.id,
+    name: document.getElementById('poolName').value.trim(),
+    content_type: document.getElementById('poolType').value,
+    message: document.getElementById('poolMessage').value.trim(),
+    hashtags: document.getElementById('poolHashtags').value.trim(),
+    link_comment: document.getElementById('poolLink').value.trim()
+  };
+  if (!data.message) { alert('Message is required'); return; }
+
+  fetch('/api/content-pools', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(data)
+  })
+  .then(r => r.json())
+  .then(result => {
+    if (result.error) { alert('Error: ' + result.error); return; }
+    document.getElementById('poolName').value = '';
+    document.getElementById('poolMessage').value = '';
+    document.getElementById('poolHashtags').value = '';
+    document.getElementById('poolLink').value = '';
+    loadClientPools(selectedClient.id);
+    alert('✅ Added to pool!');
+  })
+  .catch(err => alert('Error: ' + err));
+}
+
+function deletePool(poolId) {
+  if (!confirm('Delete this post from the pool?')) return;
+  fetch(`/api/content-pools/${poolId}`, { method: 'DELETE' })
+    .then(() => loadClientPools(selectedClient.id));
+}
+
+function showManualPostModal(clientId) {
+  document.getElementById('manualPostContent').value = '';
+  document.getElementById('manualPostModal').style.display = 'flex';
+  document.getElementById('manualPostModal').dataset.clientId = clientId;
+}
+
+function submitManualPost() {
+  const clientId = parseInt(document.getElementById('manualPostModal').dataset.clientId);
+  const message = document.getElementById('manualPostContent').value.trim();
+  if (!message) { alert('Write something first'); return; }
+
+  fetch(`/api/clients/${clientId}/post-manual`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({message: message})
+  })
+  .then(r => r.json())
+  .then(result => {
+    if (result.error) { alert('Error: ' + result.error); return; }
+    hideModal('manualPostModal');
+    alert('✅ Posted!');
+    loadClientPosts(clientId);
+    updateHeaderStats();
+  })
+  .catch(err => alert('Error: ' + err));
+}
+
+function loadClientStats(id) {
+  fetch(`/api/stats?client_id=${id}`).then(r => r.json()).then(data => {
+    const s = data[String(id)];
+    if (!s) return;
+    document.getElementById(`stats-${id}`).innerHTML = `
+      <div class="eng-item"><div class="num">${s.total_posts}</div><div class="label">Posts</div></div>
+      <div class="eng-item"><div class="num">${s.total_likes}</div><div class="label">Likes</div></div>
+      <div class="eng-item"><div class="num">${s.total_comments}</div><div class="label">Comments</div></div>
+      <div class="eng-item"><div class="num">${s.total_shares}</div><div class="label">Shares</div></div>
+      <div class="eng-item"><div class="num">${s.total_replies}</div><div class="label">Replies</div></div>
+    `;
+  });
+}
+
+function loadClientPosts(id) {
+  fetch(`/api/posts?client_id=${id}`).then(r => r.json()).then(data => {
+    const el = document.getElementById(`posts-${id}`);
+    if (!data.length) {
+      el.innerHTML = '<div style="color:#555;text-align:center;padding:20px">No posts yet</div>';
+      return;
+    }
+    el.innerHTML = data.map(p => `
+      <div class="post-item">
+        <div class="meta">
+          <span class="type ${p.content_type}">${p.content_type.replace('_',' ')}</span>
+          <span>${new Date(p.posted_at).toLocaleString()}</span>
+        </div>
+        <div class="msg">${escapeHtml(p.message)}</div>
+        <div class="eng">
+          <span>👍 ${p.likes}</span>
+          <span>💬 ${p.comments_count}</span>
+          <span>🔄 ${p.shares}</span>
+        </div>
+      </div>
+    `).join('');
+  });
+}
+
+function showAddClient() { document.getElementById('addModal').style.display = 'flex'; }
+function hideModal(id) { document.getElementById(id).style.display = 'none'; }
+
+function addClient() {
+  const data = {
+    name: document.getElementById('newName').value.trim(),
+    category: document.getElementById('newCat').value.trim(),
+    website: document.getElementById('newWebsite').value.trim(),
+    page_id: document.getElementById('newPageId').value.trim(),
+    page_token: document.getElementById('newToken').value.trim(),
+    personality_id: suggestedPid,
+    post_settings: {
+      posts_per_day: parseInt(document.getElementById('newPostsPerDay').value),
+      morning_hour: 9, lunch_hour: 13, evening_hour: 19,
+      content_mix: { tech_tip: 40, engagement: 30, promo: 30 }
+    }
+  };
+  if (!data.name || !data.page_id || !data.page_token) { alert('Name, Page ID, and Token are required'); return; }
+  fetch('/api/clients', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) })
+    .then(r => r.json()).then(result => {
+      if (result.error) { alert('Error: ' + result.error); return; }
+      hideModal('addModal');
+      ['newName','newCat','newWebsite','newPageId','newToken'].forEach(id => document.getElementById(id).value = '');
+      suggestedPid = null;
+      document.getElementById('personalitySuggest').style.display = 'none';
+      loadClients();
+      alert('✅ ' + data.name + ' added!');
+    })
+    .catch(err => alert('Error: ' + err));
+}
+
+function saveClient() {
+  const data = {
+    name: document.getElementById('setName').value.trim(),
+    category: document.getElementById('setCat').value.trim(),
+    website: document.getElementById('setWebsite').value.trim(),
+    notes: document.getElementById('setNotes').value.trim(),
+    page_id: document.getElementById('setPageId').value.trim(),
+    page_token: document.getElementById('setToken').value.trim(),
+    post_settings: {
+      posts_per_day: parseInt(document.getElementById('setPostsPerDay').value),
+      morning_hour: 9, lunch_hour: 13, evening_hour: 19,
+      content_mix: { tech_tip: 40, engagement: 30, promo: 30 }
+    }
+  };
+  fetch(`/api/clients/${selectedClient.id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) })
+    .then(r => r.json())
+    .then(result => {
+      if (result.error) { alert('Error: ' + result.error); return; }
+      loadClients();
+      alert('Saved!');
+    });
+}
+
+function togglePause(id) {
+  fetch(`/api/clients/${id}/pause`, { method: 'POST' }).then(() => loadClients());
+}
+
+function testPost(id) {
+  fetch(`/api/clients/${id}/post`, { method: 'POST' })
+    .then(r => r.json()).then(d => {
+      if (d.post_id) alert('Posted! ID: ' + d.post_id);
+      else alert('Error: ' + (d.error || 'Unknown'));
+      loadClientPosts(id);
+      updateHeaderStats();
+    });
+}
+
+function checkReplies(id) {
+  fetch(`/api/clients/${id}/replies`, { method: 'POST' })
+    .then(r => r.json()).then(d => {
+      alert(`Replied to ${d.replied} comments`);
+      loadClientStats(id);
+      updateHeaderStats();
+    });
+}
+
+function deleteClient(id) {
+  if (!confirm('Delete this client? This will remove all their data and stop all posts.')) return;
+  fetch(`/api/clients/${id}`, { method: 'DELETE' }).then(() => {
+    selectedClient = null;
+    loadClients();
+    document.getElementById('mainContent').innerHTML = emptyState();
+  });
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s || '';
+  return d.innerHTML;
+}
+
+// Initial load
+loadClients();
+setInterval(loadClients, 30000);
+</script>
+</body>
+</html>

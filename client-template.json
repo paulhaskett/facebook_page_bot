@@ -1,0 +1,21 @@
+{
+  "name": "",
+  "category": "",
+  "notes": "",
+  "page_id": "",
+  "page_token": "",
+  "active": true,
+  "paused": false,
+  "created_at": "",
+  "post_settings": {
+    "posts_per_day": 3,
+    "morning_hour": 9,
+    "lunch_hour": 13,
+    "evening_hour": 19,
+    "content_mix": {
+      "tech_tip": 40,
+      "engagement": 30,
+      "promo": 30
+    }
+  }
+}
