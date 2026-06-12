@@ -70,6 +70,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .modal h4{margin:12px 0 8px;color:#888;font-size:0.85em}
 .checkbox-group{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .checkbox-group input{width:auto}
+.ai-toggle-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid #1a1a2e;margin-top:8px}
+.ai-toggle-row .ai-label{display:flex;flex-direction:column}
+.ai-toggle-row .ai-label strong{color:#00ff00;font-size:0.9em}
+.ai-toggle-row .ai-label span{color:#666;font-size:0.75em}
+.switch{position:relative;display:inline-block;width:44px;height:24px}
+.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#1a1a2e;border:1px solid #0f3460;border-radius:24px;transition:.3s}
+.slider:before{position:absolute;content:"";height:18px;width:18px;left:2px;bottom:2px;background:#555;border-radius:50%;transition:.3s}
+input:checked+.slider{background:#00ff00;border-color:#00ff00}
+input:checked+.slider:before{transform:translateX(20px);background:#1a1a2e}
+.ai-limit-input{width:50px;background:#1a1a2e;border:1px solid #0f3460;color:#e1e1e1;border-radius:4px;padding:4px 8px;text-align:center;font-size:0.85em}
 .pause-banner{background:#3d0000;border:1px solid #e94560;border-radius:8px;padding:12px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center}
 .pause-banner span{color:#e94560;font-weight:600}
 .personality-card{background:#1a1a2e;border:1px solid #0f3460;border-radius:8px;padding:12px;margin-bottom:8px;cursor:pointer;transition:all 0.2s}
@@ -90,6 +101,31 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .manual-post-box{background:#1a1a2e;border-radius:8px;padding:16px;border:1px solid #0f3460}
 .manual-post-box textarea{min-height:120px;font-size:0.95em}
 .safety-notice{font-size:0.75em;color:#555;margin-top:8px}
+
+/* Chat Panel */
+.chat-toggle{position:fixed;bottom:20px;right:20px;width:56px;height:56px;border-radius:50%;background:#00ff00;color:#1a1a2e;border:none;cursor:pointer;font-size:1.5em;box-shadow:0 0 20px rgba(0,255,0,0.3);z-index:200;transition:all 0.3s}
+.chat-toggle:hover{box-shadow:0 0 30px rgba(0,255,0,0.5);transform:scale(1.05)}
+.chat-panel{position:fixed;bottom:85px;right:20px;width:380px;height:520px;background:#16213e;border:1px solid #0f3460;border-radius:12px;display:none;flex-direction:column;z-index:200;box-shadow:0 0 30px rgba(0,0,0,0.5)}
+.chat-panel.open{display:flex}
+.chat-header{padding:14px 16px;border-bottom:1px solid #0f3460;display:flex;justify-content:space-between;align-items:center}
+.chat-header h4{color:#00ff00;font-size:0.95em;margin:0}
+.chat-header .chat-close{background:none;border:none;color:#888;cursor:pointer;font-size:1.2em;padding:0}
+.chat-header .chat-close:hover{color:#e0e0e0}
+.chat-messages{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.chat-msg{padding:10px 14px;border-radius:10px;font-size:0.85em;line-height:1.45;max-width:85%;word-wrap:break-word;white-space:pre-wrap}
+.chat-msg.user{background:#0f3460;color:#e0e0e0;align-self:flex-end;border-bottom-right-radius:4px}
+.chat-msg.bot{background:#1a1a2e;color:#e0e0e0;align-self:flex-start;border-bottom-left-radius:4px;border:1px solid #0f3460}
+.chat-msg.bot a{color:#00ff00}
+.chat-msg .chat-sender{font-size:0.7em;color:#00ff00;margin-bottom:3px;font-weight:600}
+.chat-msg.user .chat-sender{color:#5dade2}
+.chat-input-area{padding:10px 12px;border-top:1px solid #0f3460;display:flex;gap:8px}
+.chat-input-area input{flex:1;padding:10px 14px;background:#1a1a2e;border:1px solid #0f3460;border-radius:8px;color:#e0e0e0;font-size:0.85em}
+.chat-input-area input:focus{border-color:#00ff00;outline:none}
+.chat-input-area button{padding:10px 16px;background:#00ff00;color:#1a1a2e;border:none;border-radius:8px;cursor:pointer;font-weight:600;font-size:0.85em;transition:all 0.2s}
+.chat-input-area button:hover{background:#00cc00}
+.chat-input-area button:disabled{background:#333;color:#666;cursor:not-allowed}
+.chat-typing{font-size:0.75em;color:#666;padding:4px 12px;font-style:italic}
+@media(max-width:480px){.chat-panel{width:calc(100% - 20px);right:10px;bottom:75px;height:60vh}}
 </style>
 </head>
 <body>
@@ -281,6 +317,23 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
         <button class="btn btn-secondary" onclick="hideModal('manualPostModal')">Cancel</button>
       </div>
     </div>
+  </div>
+</div><!-- end manualPostModal -->
+
+<!-- Chat Panel -->
+<button class="chat-toggle" id="chatToggle" onclick="toggleChat()">💬</button>
+<div class="chat-panel" id="chatPanel">
+  <div class="chat-header">
+    <h4>🤖 OWL Assistant</h4>
+    <button class="chat-close" onclick="toggleChat()">✕</button>
+  </div>
+  <div class="chat-messages" id="chatMessages">
+    <div class="chat-msg bot"><div class="chat-sender">OWL</div>Hey Paul! I am your AI assistant for managing Facebook pages. I can help you write posts, suggest content ideas, explain brand colours and image styles, or help with client setup. What would you like to do?</div>
+  </div>
+  <div class="chat-typing" id="chatTyping" style="display:none">OWL is thinking...</div>
+  <div class="chat-input-area">
+    <input type="text" id="chatInput" placeholder="Ask me anything..." onkeydown="if(event.key==='Enter')sendChat()">
+    <button onclick="sendChat()" id="chatSendBtn">Send</button>
   </div>
 </div>
 
@@ -501,6 +554,9 @@ function renderClientDetail() {
         <div class="eng-item"><div class="num">-</div><div class="label">Shares</div></div>
         <div class="eng-item"><div class="num">-</div><div class="label">Replies</div></div>
       </div>
+      <div style="margin-top:10px;font-size:0.75em;color:#666">
+        🤖 AI Replies: <span style="color:${c.ai_replies_enabled ? '#00ff00' : '#666'}">${c.ai_replies_enabled ? `ON (limit: ${c.ai_daily_limit || 20}/day)` : 'OFF'}</span>
+      </div>
     </div>
 
     <div class="card">
@@ -540,7 +596,62 @@ function renderClientDetail() {
       </div>
       <div class="form-group">
         <label>Page Access Token</label>
-        <input type="text" id="setToken" value="${c.page_token}">
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="setToken" value="${c.page_token}" style="flex:1">
+          <button class="btn btn-small btn-secondary" onclick="checkToken(${c.id})" id="btnCheckToken">🔍 Check</button>
+        </div>
+        <div id="tokenStatus" style="font-size:0.75em;margin-top:4px;color:#666"></div>
+      </div>
+      <div class="ai-toggle-row">
+        <div class="ai-label">
+          <strong>🤖 AI Replies</strong>
+          <span>Natural AI-generated comment replies (uses tokens)</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="setAiReplies" ${c.ai_replies_enabled ? 'checked' : ''} onchange="toggleAiLimitInput()">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="ai-toggle-row" id="aiLimitRow" style="${c.ai_replies_enabled ? '' : 'display:none'}">
+        <div class="ai-label">
+          <strong>📊 Daily Limit</strong>
+          <span>Max AI replies per day (0 = unlimited)</span>
+        </div>
+        <input type="number" id="setAiDailyLimit" class="ai-limit-input" value="${c.ai_daily_limit || 20}" min="0" max="100">
+      </div>
+      <div class="ai-toggle-row" id="aiProviderRow" style="${c.ai_replies_enabled ? '' : 'display:none'}">
+        <div class="ai-label">
+          <strong>🔌 AI Provider</strong>
+          <span>Leave empty to use global default</span>
+        </div>
+        <select id="setAiProvider" style="background:#1a1a2e;border:1px solid #0f3460;border-radius:6px;color:#e0e0e0;padding:6px 10px;font-size:0.85em">
+          <option value="" ${!c.ai_provider ? 'selected' : ''}>Global Default</option>
+          <option value="openrouter" ${c.ai_provider === 'openrouter' ? 'selected' : ''}>OpenRouter</option>
+          <option value="anthropic" ${c.ai_provider === 'anthropic' ? 'selected' : ''}>Anthropic</option>
+          <option value="openai" ${c.ai_provider === 'openai' ? 'selected' : ''}>OpenAI</option>
+          <option value="custom" ${c.ai_provider === 'custom' ? 'selected' : ''}>Custom</option>
+        </select>
+      </div>
+      <div class="ai-toggle-row" id="aiModelRow" style="${c.ai_replies_enabled ? '' : 'display:none'}">
+        <div class="ai-label">
+          <strong>🧠 Model</strong>
+          <span>Model identifier for this client</span>
+        </div>
+        <input type="text" id="setAiModel" value="${escapeHtml(c.ai_model || '')}" placeholder="openrouter/owl-alpha" style="background:#1a1a2e;border:1px solid #0f3460;border-radius:6px;color:#e0e0e0;padding:6px 10px;font-size:0.85em;width:200px">
+      </div>
+      <div class="ai-toggle-row" id="aiApiKeyRow" style="${c.ai_replies_enabled ? '' : 'display:none'}">
+        <div class="ai-label">
+          <strong>🔑 API Key</strong>
+          <span>Client-specific key (encrypted). Leave empty to use global.</span>
+        </div>
+        <input type="password" id="setAiApiKey" value="${c.ai_api_key ? '••••••••••••' : ''}" placeholder="sk-..." style="background:#1a1a2e;border:1px solid #0f3460;border-radius:6px;color:#e0e0e0;padding:6px 10px;font-size:0.85em;width:200px">
+      </div>
+      <div class="ai-toggle-row" id="aiBaseUrlRow" style="${c.ai_replies_enabled ? '' : 'display:none'}">
+        <div class="ai-label">
+          <strong>🌐 Base URL</strong>
+          <span>Custom API endpoint (for self-hosted or proxies)</span>
+        </div>
+        <input type="text" id="setAiBaseUrl" value="${escapeHtml(c.ai_base_url || '')}" placeholder="https://openrouter.ai/api/v1/chat/completions" style="background:#1a1a2e;border:1px solid #0f3460;border-radius:6px;color:#e0e0e0;padding:6px 10px;font-size:0.85em;width:300px">
       </div>
       <div class="btn-group">
         <button class="btn btn-primary" onclick="saveClient()">💾 Save Changes</button>
@@ -783,6 +894,15 @@ function addClient() {
     .catch(err => alert('Error: ' + err));
 }
 
+function toggleAiLimitInput() {
+  const checkbox = document.getElementById('setAiReplies');
+  const rows = ['aiLimitRow', 'aiProviderRow', 'aiModelRow', 'aiApiKeyRow', 'aiBaseUrlRow'];
+  rows.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = checkbox.checked ? 'flex' : 'none';
+  });
+}
+
 function saveClient() {
   const data = {
     name: document.getElementById('setName').value.trim(),
@@ -791,12 +911,17 @@ function saveClient() {
     notes: document.getElementById('setNotes').value.trim(),
     page_id: document.getElementById('setPageId').value.trim(),
     page_token: document.getElementById('setToken').value.trim(),
-    post_settings: {
-      posts_per_day: parseInt(document.getElementById('setPostsPerDay').value),
-      morning_hour: 9, lunch_hour: 13, evening_hour: 19,
-      content_mix: { tech_tip: 40, engagement: 30, promo: 30 }
-    }
+    ai_replies_enabled: document.getElementById('setAiReplies').checked ? 1 : 0,
+    ai_daily_limit: parseInt(document.getElementById('setAiDailyLimit').value) || 20,
+    ai_provider: document.getElementById('setAiProvider').value.trim(),
+    ai_model: document.getElementById('setAiModel').value.trim(),
+    ai_base_url: document.getElementById('setAiBaseUrl').value.trim(),
   };
+  // Only send API key if user actually changed it (not masked dots)
+  const apiKeyField = document.getElementById('setAiApiKey');
+  if (apiKeyField && apiKeyField.value && !apiKeyField.value.includes('•')) {
+    data.ai_api_key = apiKeyField.value.trim();
+  }
   fetch(`/api/clients/${selectedClient.id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) })
     .then(r => r.json())
     .then(result => {
@@ -847,6 +972,86 @@ function escapeHtml(s) {
 // Initial load
 loadClients();
 setInterval(loadClients, 30000);
+
+// ---- Chat Functions ----
+function toggleChat() {
+  const panel = document.getElementById('chatPanel');
+  panel.classList.toggle('open');
+  if (panel.classList.contains('open')) {
+    document.getElementById('chatInput').focus();
+  }
+}
+
+function addChatMessage(text, sender) {
+  const msgs = document.getElementById('chatMessages');
+  const div = document.createElement('div');
+  div.className = 'chat-msg ' + (sender === 'user' ? 'user' : 'bot');
+  div.innerHTML = '<div class="chat-sender">' + (sender === 'user' ? 'You' : 'OWL') + '</div>' + escapeHtml(text);
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function sendChat() {
+  const input = document.getElementById('chatInput');
+  const msg = input.value.trim();
+  if (!msg) return;
+
+  addChatMessage(msg, 'user');
+  input.value = '';
+
+  const sendBtn = document.getElementById('chatSendBtn');
+  const typing = document.getElementById('chatTyping');
+  sendBtn.disabled = true;
+  typing.style.display = 'block';
+
+  fetch('/api/chat', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      message: msg,
+      client_id: selectedClient ? selectedClient.id : null
+    })
+  })
+  .then(r => r.json())
+  .then(data => {
+    typing.style.display = 'none';
+    sendBtn.disabled = false;
+    if (data.response) {
+      addChatMessage(data.response, 'bot');
+    } else if (data.error) {
+      addChatMessage('Sorry, something went wrong: ' + data.error, 'bot');
+    }
+  })
+  .catch(err => {
+    typing.style.display = 'none';
+    sendBtn.disabled = false;
+    addChatMessage('Connection error. Try again.', 'bot');
+  });
+}
+function checkToken(id) {
+  var statusEl = document.getElementById("tokenStatus");
+  var btn = document.getElementById("btnCheckToken");
+  statusEl.textContent = "Checking...";
+  statusEl.style.color = "#888";
+  btn.disabled = true;
+  fetch("/api/clients/" + id + "/check-token")
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      btn.disabled = false;
+      if (data.valid) {
+        statusEl.innerHTML = "✅ Token is valid" + (data.page_name ? " — page: " + data.page_name : "");
+        statusEl.style.color = "#52b788";
+      } else {
+        statusEl.innerHTML = "❌ Token invalid" + (data.error ? ": " + data.error : "");
+        statusEl.style.color = "#e94560";
+      }
+    })
+    .catch(function(err) {
+      btn.disabled = false;
+      statusEl.textContent = "Error: " + err;
+      statusEl.style.color = "#e94560";
+    });
+}
 </script>
 </body>
 </html>

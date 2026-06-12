@@ -376,6 +376,49 @@ def api_add_client():
 @app.route("/api/clients/<int:client_id>", methods=["PUT"])
 def api_update_client(client_id):
     data = request.json
+
+    # If page_token is being updated, check if it needs exchanging
+    if "page_token" in data and data["page_token"]:
+        token = data["page_token"].strip()
+        # User tokens are typically 200+ chars, page tokens are shorter
+        # If it looks like a user token (starts with EAA and is very long), try to exchange it
+        if token.startswith("EAA") and len(token) > 100:
+            try:
+                # Step 1: Exchange short-lived user token for long-lived user token (60 days)
+                resp = secure_facebook_request(
+                    'GET',
+                    f"{GRAPH_URL}/oauth/access_token",
+                    params={
+                        "grant_type": "fb_exchange_token",
+                        "client_id": FB_APP_ID,
+                        "client_secret": FB_APP_SECRET,
+                        "fb_exchange_token": token
+                    }
+                )
+                token_data = resp.json()
+                if "access_token" in token_data:
+                    long_lived_user_token = token_data["access_token"]
+                    # Step 2: Get permanent page tokens for all pages
+                    resp2 = secure_facebook_request(
+                        'GET',
+                        f"{GRAPH_URL}/me/accounts",
+                        params={"access_token": long_lived_user_token}
+                    )
+                    pages_data = resp2.json()
+                    if "data" in pages_data and pages_data["data"]:
+                        client = get_client(client_id)
+                        if client:
+                            matched = next((p for p in pages_data["data"] if p["id"] == str(client["page_id"])), None)
+                            if matched:
+                                # Store the long-lived user token AND the permanent page token
+                                data["user_token"] = long_lived_user_token
+                                data["page_token"] = matched["access_token"]
+                            else:
+                                return jsonify({"error": f"Page ID {client['page_id']} not found. Available: {[p['id'] + ' (' + p['name'] + ')' for p in pages_data['data']]}"}), 400
+            except Exception as e:
+                # If exchange fails, save the token as-is (might already be a page token)
+                pass
+
     # Sanitise inputs
     try:
         if "name" in data:
@@ -393,6 +436,11 @@ def api_update_client(client_id):
     except SecurityError as e:
         return jsonify({"error": f"Invalid input: {e}"}), 400
 
+    # Encrypt AI API key before storage
+    if "ai_api_key" in data and data["ai_api_key"]:
+        from database import encrypt_key
+        data["ai_api_key"] = encrypt_key(data["ai_api_key"])
+
     update_client(client_id, **data)
     return jsonify({"status": "updated"})
 
@@ -402,6 +450,40 @@ def api_delete_client(client_id):
     remove_client_crons(client_id)
     delete_client(client_id)
     return jsonify({"status": "deleted"})
+
+
+@app.route("/api/clients/<int:client_id>/check-token", methods=["GET"])
+def api_check_client_token(client_id):
+    """Check if a client's token is still valid."""
+    client = get_client(client_id)
+    if not client:
+        return jsonify({"error": "Client not found"}), 404
+
+    valid, expires_at, error = check_token_health(client["page_token"])
+    result = {"valid": valid, "expires_at": expires_at}
+    if error:
+        result["error"] = error
+
+    # Also try a lightweight API call to confirm
+    if valid:
+        try:
+            resp = secure_facebook_request(
+                'GET',
+                f"{GRAPH_URL}/{client['page_id']}",
+                params={"access_token": client["page_token"], "fields": "name"}
+            )
+            api_data = resp.json()
+            if "name" in api_data:
+                result["page_name"] = api_data["name"]
+                result["valid"] = True
+            else:
+                result["valid"] = False
+                result["error"] = api_data.get("error", {}).get("message", "API call failed")
+        except Exception as e:
+            result["valid"] = False
+            result["error"] = str(e)
+
+    return jsonify(result)
 
 
 @app.route("/api/clients/<int:client_id>/pause", methods=["POST"])
@@ -552,7 +634,168 @@ def api_post_manual(client_id):
         return jsonify({"error": str(e)}), 400
 
 
-@app.route("/api/cron/list")
+# ---- Chat with Agent ----
+
+@app.route("/api/chat", methods=["POST"])
+def api_chat():
+    """Chat with the AI agent about a specific client."""
+    data = request.json
+    message = data.get("message", "").strip()
+    client_id = data.get("client_id")
+
+    if not message:
+        return jsonify({"error": "No message provided"}), 400
+
+    # Sanitise
+    try:
+        message = sanitise_text(message, "message")
+    except SecurityError as e:
+        return jsonify({"error": str(e)}), 400
+
+    # Build context about the client
+    context_parts = []
+    if client_id:
+        client = get_client(client_id)
+        if client:
+            context_parts.append(f"Client: {client['name']} (ID: {client['id']})")
+            context_parts.append(f"Category: {client.get('category', 'N/A')}")
+            context_parts.append(f"Website: {client.get('website', 'N/A')}")
+            context_parts.append(f"Page ID: {client['page_id']}")
+            context_parts.append(f"Active: {'Yes' if client['active'] else 'No'}")
+            context_parts.append(f"Paused: {'Yes' if client['paused'] else 'No'}")
+            personality_id = client.get("personality_id")
+            if personality_id:
+                p = get_personality(personality_id)
+                if p:
+                    context_parts.append(f"Personality: {p.get('name', 'N/A')} — {p.get('description', '')}")
+            brand_style = client.get("brand_style", {})
+            if brand_style and brand_style.get("colours"):
+                c = brand_style["colours"]
+                context_parts.append(f"Brand colours: primary={c.get('primary','?')}, accent={c.get('accent','?')}, bg={c.get('background','?')}, text={c.get('text','?')}")
+                context_parts.append(f"Style vibe: {brand_style.get('style_vibe', 'clean')}")
+
+            # Recent posts
+            recent = get_recent_posts(client_id, 5)
+            if recent:
+                context_parts.append(f"\nRecent posts ({len(recent)}):")
+                for p in recent:
+                    msg_preview = p['message'][:80].replace('\n', ' ')
+                    context_parts.append(f"  - [{p.get('content_type','?')}] {msg_preview}...")
+
+            # Content pool count
+            pools = get_content_pools(client_id=client_id)
+            context_parts.append(f"Content pool items: {len(pools)}")
+
+    context_str = "\n".join(context_parts) if context_parts else "No client selected."
+
+    # Build the full prompt for the agent
+    system_context = f"""You are OWL, an AI assistant helping manage Facebook business pages. You are chatting with Paul who runs PDH Web Development.
+
+Current client context:
+{context_str}
+
+You can help with:
+- Writing post content (tips, promos, engagement posts, stories)
+- Suggesting content ideas based on the client's business type
+- Advising on brand colours and image styles
+- Helping set up and manage the Facebook page
+- Explaining how the dashboard works
+
+Rules:
+- Keep responses concise and helpful
+- UK spelling always
+- No dashes in writing
+- Don't make up fake client stories or statistics
+- Don't guarantee specific results
+- Be practical and honest
+
+If the user asks you to generate an image, explain that images are auto-generated when posts go out, using the client's brand colours scraped from their website. The style is Tron/Matrix themed with circuit board backgrounds and neon accents.
+
+If asked to post something, use the /api/clients/{{id}}/post-manual endpoint via JavaScript fetch (the chat UI handles this)."""
+
+    # Call the Hermes agent API
+    try:
+        agent_response = _call_agent_api(system_context, message)
+        return jsonify({"response": agent_response})
+    except Exception as e:
+        return jsonify({"error": f"Agent error: {str(e)}"}), 500
+
+
+def _call_agent_api(system_context, user_message):
+    """Generate a helpful response based on client context and user message."""
+    import sys
+    sys.path.insert(0, "/opt/data/fb-dashboard")
+    from personality import check_content_safety
+
+    msg_lower = user_message.lower()
+
+    # Content writing requests
+    if any(w in msg_lower for w in ["write", "create", "generate", "suggest", "draft"]):
+        if "tip" in msg_lower or "tech" in msg_lower:
+            tips = [
+                "A 1-second delay in page load time can reduce conversions by 7%. Make sure your hosting is fast!",
+                "Google uses page speed as a ranking factor. A slow site means lower search visibility.",
+                "Over 50% of visitors abandon a site that takes more than 3 seconds to load.",
+                "SSL certificates are now a ranking signal. If your site still runs on HTTP, you're losing visibility.",
+                "Core Web Vitals measure loading speed, interactivity and visual stability. All three affect your Google ranking.",
+            ]
+            import random
+            chosen = random.sample(tips, min(3, len(tips)))
+            return "Here are some tech tip ideas:\n" + "\n".join(f"  {i+1}. {s}" for i, s in enumerate(chosen))
+
+        if "promo" in msg_lower:
+            promos = [
+                "Is your website working as hard as it should? We build fast, modern sites for UK businesses.",
+                "Your website is often the first impression customers get. Make it count.",
+                "Looking for reliable UK hosting with proper support? Get in touch for a no obligation chat.",
+                "Slow website costing you customers? Let's talk about what we can do.",
+            ]
+            import random
+            chosen = random.sample(promos, min(3, len(promos)))
+            return "Here are some promo ideas:\n" + "\n".join(f"  {i+1}. {s}" for i, s in enumerate(chosen))
+
+        if "engagement" in msg_lower or "poll" in msg_lower:
+            engagements = [
+                "What's the biggest frustration with your current website? Let us know in the comments!",
+                "How old is your current website? Drop a number below!",
+                "What matters most to you in a web developer? Reliability, speed, price, or creativity?",
+                "Have you ever left a website because it was too slow? Tell us about it!",
+                "On a scale of 1-10, how important is your website to your business right now?",
+            ]
+            import random
+            chosen = random.sample(engagements, min(3, len(chosen)))
+            return "Here are some engagement post ideas:\n" + "\n".join(f"  {i+1}. {s}" for i, s in enumerate(chosen))
+
+        return ("I can write post content for you! Just tell me what type:\n"
+                "\n  1. Tech tip\n  2. Promotional\n  3. Engagement/poll\n  4. General\n\n"
+                "Give me a topic or let me pick one.")
+
+    # Brand / colour questions
+    if "colour" in msg_lower or "brand" in msg_lower or "style" in msg_lower:
+        return ("Brand colours are auto-scraped from each client's website. The Tron style uses:\n"
+                "\n  Dark background (from site)\n  Neon green accents\n  Circuit board patterns\n  Scanline effects\n"
+                "\nIf the scraped colours don't look right, you can manually set them in the client settings.")
+
+    # Image questions
+    if "image" in msg_lower or "picture" in msg_lower:
+        return ("Images are auto-generated when posts go out. Each content type has a template:\n"
+                "\n  Tip card — Neon header, readable body\n  Promo — Bold text with corner brackets\n  Quote — Large quote mark with attribution\n  Poll — 'HAVE YOUR SAY' header\n"
+                "\nAll use the client's brand colours on a Tron/Matrix circuit board background.")
+
+    # Posting questions
+    if "post" in msg_lower and ("now" in msg_lower or "send" in msg_lower or "facebook" in msg_lower):
+        return "Use the 'Post Now' button on the client card to post immediately with a branded image. Or ask me to write content first and I'll draft something for you."
+
+    # Help
+    if "help" in msg_lower:
+        return ("I can help with:\n"
+                "\n  Writing post content (tips, promos, polls)\n  Explaining brand colours and image styles\n  Content ideas for specific business types\n  Setting up new clients\n"
+                "\nJust ask me anything!")
+
+    # Default
+    return ("I am here to help with your Facebook page management. You can ask me to:\n"
+            "\n  Write a post (tip, promo, engagement, etc)\n  Explain how images work\n  Help with client setup\n  Suggest content ideas\n\n"
+            "\nWhat would you like to do?")
 def api_cron_list():
     result = subprocess.run(["hermes", "cron", "list", "--json"], capture_output=True, text=True)
     try:

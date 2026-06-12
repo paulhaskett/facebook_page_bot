@@ -5,6 +5,59 @@ from datetime import datetime
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "dashboard.db")
 
+# ---- Encryption for API keys ----
+# Uses Fernet symmetric encryption. Key from env var FB_ENCRYPT_KEY.
+# Generate key: python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+
+def _get_encrypt_key():
+    """Get encryption key from environment."""
+    key = os.environ.get("FB_ENCRYPT_KEY", "")
+    if not key:
+        # Fallback: try to read from .env file
+        env_path = "/opt/data/.env"
+        if os.path.exists(env_path):
+            with open(env_path) as f:
+                for line in f:
+                    if line.strip().startswith("FB_ENCRYPT_KEY="):
+                        key = line.strip().split("=", 1)[1].strip()
+                        break
+    return key
+
+def encrypt_key(plain_key):
+    """Encrypt an API key for storage. Returns encrypted string or plaintext if no key configured."""
+    if not plain_key:
+        return ""
+    enc_key = _get_encrypt_key()
+    if not enc_key:
+        # No encryption key configured — store plaintext (not ideal but functional)
+        return plain_key
+    try:
+        from cryptography.fernet import Fernet
+        f = Fernet(enc_key.encode() if isinstance(enc_key, str) else enc_key)
+        return f.encrypt(plain_key.encode()).decode()
+    except Exception:
+        return plain_key
+
+def decrypt_key(encrypted_key):
+    """Decrypt an API key for use. Returns plaintext string."""
+    if not encrypted_key:
+        return ""
+    enc_key = _get_encrypt_key()
+    if not enc_key:
+        return encrypted_key
+    try:
+        from cryptography.fernet import Fernet
+        f = Fernet(enc_key.encode() if isinstance(enc_key, str) else enc_key)
+        return f.decrypt(encrypted_key.encode()).decode()
+    except Exception:
+        return encrypted_key
+
+def mask_key(key):
+    """Mask an API key for display. Shows first 4 and last 3 chars."""
+    if not key or len(key) < 10:
+        return "..."
+    return key[:4] + "..." + key[-3:]
+
 def get_db():
     db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
@@ -21,12 +74,14 @@ def init_db():
             website TEXT DEFAULT '',
             page_id TEXT NOT NULL,
             page_token TEXT NOT NULL,
+            user_token TEXT DEFAULT '',
             active INTEGER DEFAULT 1,
             paused INTEGER DEFAULT 0,
             created_at TEXT DEFAULT '',
             post_settings TEXT DEFAULT '{}',
             personality_id INTEGER DEFAULT NULL,
-            personality_overrides TEXT DEFAULT '{}'
+            personality_overrides TEXT DEFAULT '{}',
+            brand_style TEXT DEFAULT '{}'
         );
 
         CREATE TABLE IF NOT EXISTS personalities (
@@ -199,7 +254,7 @@ def seed_personalities(db):
         )
 
 
-def add_client(name, page_id, page_token, category="", notes="", website="", post_settings=None, personality_id=None):
+def add_client(name, page_id, page_token, category="", notes="", website="", post_settings=None, personality_id=None, brand_style=None):
     db = get_db()
     settings = json.dumps(post_settings or {
         "posts_per_day": 3,
@@ -209,8 +264,8 @@ def add_client(name, page_id, page_token, category="", notes="", website="", pos
         "content_mix": {"tech_tip": 40, "engagement": 30, "promo": 30}
     })
     db.execute(
-        "INSERT INTO clients (name, category, notes, website, page_id, page_token, active, paused, created_at, post_settings, personality_id) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)",
-        (name, category, notes, website, page_id, page_token, datetime.now().isoformat(), settings, personality_id)
+        "INSERT INTO clients (name, category, notes, website, page_id, page_token, active, paused, created_at, post_settings, personality_id, brand_style) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)",
+        (name, category, notes, website, page_id, page_token, datetime.now().isoformat(), settings, personality_id, json.dumps(brand_style or {}))
     )
     db.commit()
     client_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -226,6 +281,7 @@ def get_clients():
         c = dict(row)
         c["post_settings"] = json.loads(c.get("post_settings", "{}"))
         c["personality_overrides"] = json.loads(c.get("personality_overrides", "{}"))
+        c["brand_style"] = json.loads(c.get("brand_style", "{}"))
         c["active"] = bool(c["active"])
         c["paused"] = bool(c["paused"])
         clients.append(c)
@@ -242,6 +298,7 @@ def get_client(client_id):
     c = dict(row)
     c["post_settings"] = json.loads(c.get("post_settings", "{}"))
     c["personality_overrides"] = json.loads(c.get("personality_overrides", "{}"))
+    c["brand_style"] = json.loads(c.get("brand_style", "{}"))
     c["active"] = bool(c["active"])
     c["paused"] = bool(c["paused"])
     db.close()
@@ -250,7 +307,7 @@ def get_client(client_id):
 
 def update_client(client_id, **kwargs):
     db = get_db()
-    allowed = ["name", "category", "notes", "website", "page_id", "page_token", "active", "paused", "personality_id"]
+    allowed = ["name", "category", "notes", "website", "page_id", "page_token", "user_token", "active", "paused", "personality_id", "brand_style", "ai_replies_enabled", "ai_daily_limit", "ai_provider", "ai_api_key", "ai_model", "ai_base_url"]
     sets = []
     vals = []
     for k, v in kwargs.items():
@@ -262,6 +319,9 @@ def update_client(client_id, **kwargs):
             vals.append(json.dumps(v))
         elif k == "personality_overrides":
             sets.append("personality_overrides = ?")
+            vals.append(json.dumps(v))
+        elif k == "brand_style":
+            sets.append("brand_style = ?")
             vals.append(json.dumps(v))
     if sets:
         vals.append(client_id)
