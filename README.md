@@ -75,10 +75,17 @@ The Blog-to-FB pipeline (`scripts/blog-to-fb.py`) scans RSS feeds in
 them through OpenRouter, and inserts the generated Facebook posts into
 the per-client content pool. Runs once daily at 9am UTC.
 
-**Audience gating (added 2026-08-14):** The pipeline enforces relevance
-at two stages so PDH's clients see only WordPress/WooCommerce/business
-content (not generic tech news), and Megaspa's audience sees only
-pool/spa/hot-tub content:
+**Audience gating (updated 2026-09-21):** The pipeline enforces strict relevance
+at multiple stages. PDH now accepts only clearly WordPress or WooCommerce
+content; generic business, hosting, SEO, AI, security, marketing, and tech
+articles are rejected before they can consume an AI call. Megaspa continues
+to receive only pool/spa/hot-tub content:
+
+**Free-tier credit protection:** PDH uses a deterministic WordPress/WooCommerce
+allowlist before OpenRouter, makes at most one AI call per daily blog run,
+processes no more than three articles per run, and permits at most two AI
+comment replies per day. If no strict matches are found, the blog run makes
+zero AI calls.
 
 1. **Keyword filter** (`kw_match()`) — 5-tier priority vocabulary
    (`priority`, `medium`, `low`, `ai_low`, `occasional`) plus an

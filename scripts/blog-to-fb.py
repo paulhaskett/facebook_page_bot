@@ -2,10 +2,10 @@
 """
 Blog-to-Facebook Pipeline - RSS to FB content pool.
 
-Scans RSS feeds in blogwatcher-cli, keyword-matches articles to active
-clients (WordPress/WooCommerce/business relevance for PDH; pool/spa for
-Megaspa), batches the article group through the LLM, and inserts the
-generated Facebook posts into the per-client content pool.
+Scans RSS feeds in blogwatcher-cli, strictly filters WordPress/WooCommerce
+articles for PDH and pool/spa articles for Megaspa, makes at most one small
+OpenRouter call for PDH per daily run, and inserts generated Facebook posts
+into the per-client content pool.
 
 Audience gating (2026-08-14):
   Stage 1 - kw_match() filters articles by 5-tier priority keyword
@@ -510,7 +510,58 @@ def cleanup_post(text):
 
     return result.strip()
 
-BATCH_SIZE = 6  # Articles per API call — reduces calls from 30 to ~5
+BATCH_SIZE = 3  # Strict PDH budget: one small batch per daily run
+MAX_PDH_ARTICLES_PER_RUN = 3
+
+
+def is_pdh_wordpress_woocommerce_article(art):
+    """Return True only for articles directly about WordPress or WooCommerce.
+
+    This gate deliberately rejects generic hosting, SEO, AI, security,
+    marketing, and business articles before they can consume an LLM call.
+    A direct platform signal is required in the title, categories, source,
+    URL, or summary; broad business vocabulary is not enough.
+    """
+    fields = [
+        art.get("title", ""),
+        " ".join(art.get("categories", []) or []),
+        art.get("blog", ""),
+        art.get("url", ""),
+        art.get("summary", ""),
+        art.get("description", ""),
+    ]
+    text = " ".join(str(value) for value in fields if value).lower()
+    if not text:
+        return False
+
+    # Explicitly reject known off-topic signals even if an article contains
+    # a stray platform word in a category or snippet.
+    rejected = (
+        "ai startup", "ai funding", "venture capital", "electric vehicle",
+        "air taxi", "crypto", "bitcoin", "nft", "gaming", "playstation",
+        "iphone", "android phone", "app store drama", "social media trends",
+    )
+    if any(term in text for term in rejected):
+        return False
+
+    direct_terms = (
+        "wordpress", "wordpress.org", "wordpress.com", "wpbeginner",
+        "wptavern", "wpmu dev", "wpmudev", "wp mayor", "wpmayor",
+        "wp engine", "wp cli", "wp-cli", "gutenberg", "block editor",
+        "elementor", "divi", "woocommerce", "woocommerce.com",
+        "woo.com", "woo ", "woo-",
+    )
+    return any(term in text for term in direct_terms)
+
+
+def select_pdh_articles_with_budget(articles):
+    """Filter and rank PDH articles before the single daily LLM call."""
+    eligible = [
+        article for article in articles
+        if is_pdh_wordpress_woocommerce_article(article)
+    ]
+    eligible.sort(key=lambda article: article.get("_priority", 0), reverse=True)
+    return eligible[:MAX_PDH_ARTICLES_PER_RUN]
 
 def llm_process_batch(articles, cname, key):
     """Process a batch of articles in a single API call. Returns list of (article, post_text)."""
@@ -736,12 +787,25 @@ def main():
         cname = matches[0][1]
         # Collect just the articles (with priority) for this client
         matched_arts = [m[0] for m in matches]
-        # Split into batches
-        for i in range(0, len(matched_arts), BATCH_SIZE):
-            batch = matched_arts[i:i+BATCH_SIZE]
-            print(f"\n  [{cname}] Batch {i//BATCH_SIZE+1}/{(len(matched_arts)-1)//BATCH_SIZE+1}: {len(batch)} articles -> LLM...", end=" ")
+        if cid == 1:
+            # PDH is intentionally strict and gets one small LLM call at most.
+            batch = select_pdh_articles_with_budget(matched_arts)
+            if not batch:
+                print(f"\n  [{cname}] No strict WordPress/WooCommerce matches; 0 API calls")
+                continue
+            print(f"\n  [{cname}] One budgeted batch: {len(batch)} articles -> LLM...", end=" ")
             results = llm_process_batch(batch, cname, key)
             total_api_calls += 1
+            batches = [batch]
+        else:
+            batches = [matched_arts[i:i+BATCH_SIZE] for i in range(0, len(matched_arts), BATCH_SIZE)]
+            results = []
+
+        for batch_index, batch in enumerate(batches):
+            if cid != 1:
+                print(f"\n  [{cname}] Batch {batch_index+1}/{len(batches)}: {len(batch)} articles -> LLM...", end=" ")
+                results = llm_process_batch(batch, cname, key)
+                total_api_calls += 1
             if results:
                 for art_id, post_text in results:
                     # Resolve the article URL. The LLM echoes article IDs from the
