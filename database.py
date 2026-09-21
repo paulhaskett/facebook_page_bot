@@ -1,6 +1,7 @@
 import sqlite3
 import json
 import os
+import re
 from datetime import datetime
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "dashboard.db")
@@ -118,6 +119,7 @@ def init_db():
             post_id TEXT,
             message TEXT,
             content_type TEXT,
+            post_type TEXT DEFAULT '',
             link TEXT DEFAULT '',
             likes INTEGER DEFAULT 0,
             comments_count INTEGER DEFAULT 0,
@@ -125,7 +127,21 @@ def init_db():
             posted_at TEXT DEFAULT '',
             FOREIGN KEY (client_id) REFERENCES clients(id)
         );
+    """)
 
+    # Migration: add video_path to content_pools if not exists
+    try:
+        db.execute("SELECT video_path FROM content_pools LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE content_pools ADD COLUMN video_path TEXT DEFAULT ''")
+
+    # Migration: add post_type to posts if not exists
+    try:
+        db.execute("SELECT post_type FROM posts LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE posts ADD COLUMN post_type TEXT DEFAULT ''")
+
+    db.executescript("""
         CREATE TABLE IF NOT EXISTS replies (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             client_id INTEGER,
@@ -144,6 +160,95 @@ def init_db():
     if count == 0:
         seed_personalities(db)
 
+    # Migration: add products table
+    try:
+        db.execute("SELECT id FROM products LIMIT 1")
+    except Exception:
+        db.execute('''CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            price TEXT DEFAULT '',
+            image_url TEXT DEFAULT '',
+            product_url TEXT DEFAULT '',
+            created_at TEXT DEFAULT '',
+            FOREIGN KEY (client_id) REFERENCES clients(id)
+        )''')
+
+    # Migration: add product_id to content_pools
+    try:
+        db.execute("SELECT product_id FROM content_pools LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE content_pools ADD COLUMN product_id INTEGER DEFAULT NULL")
+
+    # Migration: add product_image to content_pools
+    try:
+        db.execute("SELECT product_image FROM content_pools LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE content_pools ADD COLUMN product_image TEXT DEFAULT ''")
+
+    # ---- Performance Tracking Tables ----
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS follower_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id INTEGER NOT NULL,
+            follower_count INTEGER DEFAULT 0,
+            snapshot_date TEXT NOT NULL,
+            created_at TEXT DEFAULT '',
+            FOREIGN KEY (client_id) REFERENCES clients(id),
+            UNIQUE(client_id, snapshot_date)
+        );
+
+        CREATE TABLE IF NOT EXISTS post_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id INTEGER NOT NULL,
+            post_id TEXT NOT NULL,
+            likes INTEGER DEFAULT 0,
+            comments_count INTEGER DEFAULT 0,
+            shares INTEGER DEFAULT 0,
+            impressions INTEGER DEFAULT 0,
+            reactions INTEGER DEFAULT 0,
+            checked_at TEXT DEFAULT '',
+            FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS post_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id INTEGER NOT NULL,
+            attempted_at TEXT NOT NULL,
+            post_type TEXT DEFAULT '',
+            outcome TEXT DEFAULT '',      -- 'success' or 'failure'
+            reason TEXT DEFAULT '',        -- failure reason if applicable
+            post_id TEXT DEFAULT '',        -- FB post id on success
+            FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+    """)
+
+    # Migration: add checked_at to posts if not exists
+    try:
+        db.execute("SELECT checked_at FROM posts LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE posts ADD COLUMN checked_at TEXT DEFAULT ''")
+
+    # Migration: add twitter_enabled to clients if not exists
+    try:
+        db.execute("SELECT twitter_enabled FROM clients LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE clients ADD COLUMN twitter_enabled INTEGER DEFAULT 0")
+
+    # Migration: add twitter_crosspost to clients if not exists
+    try:
+        db.execute("SELECT twitter_crosspost FROM clients LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE clients ADD COLUMN twitter_crosspost INTEGER DEFAULT 0")
+
+    # Migration: add twitter_post_id to posts if not exists
+    try:
+        db.execute("SELECT twitter_post_id FROM posts LIMIT 1")
+    except Exception:
+        db.execute("ALTER TABLE posts ADD COLUMN twitter_post_id TEXT DEFAULT ''")
+
     db.commit()
     db.close()
 
@@ -159,7 +264,7 @@ def seed_personalities(db):
             "emoji_level": "low",
             "post_style": "tips and insights, no hard sell, soft CTA at end",
             "cta_style": "subtle — 'drop us a message if you need a hand'",
-            "content_weights": {"tech_tip": 35, "engagement": 25, "story": 20, "promo": 10, "myth": 10},
+            "content_weights": {"tech_tip": 30, "engagement": 25, "story": 20, "promo": 10, "myth": 10, "video": 5},
             "sample_phrases": [
                 "Here's something most people don't realise...",
                 "We see this a lot with small businesses...",
@@ -174,7 +279,7 @@ def seed_personalities(db):
             "emoji_level": "medium",
             "post_style": "conversational stories, real examples, relatable tone",
             "cta_style": "casual — 'give us a bell' or 'drop us a message'",
-            "content_weights": {"story": 30, "engagement": 30, "tech_tip": 15, "promo": 15, "myth": 10},
+            "content_weights": {"story": 25, "engagement": 30, "tech_tip": 15, "promo": 15, "myth": 10, "video": 5},
             "sample_phrases": [
                 "Right, quick story for you...",
                 "Had a client come to us the other day...",
@@ -189,7 +294,7 @@ def seed_personalities(db):
             "emoji_level": "high",
             "post_style": "short punchy posts, excitement, FOMO, emojis for emphasis not decoration",
             "cta_style": "energetic — 'tag someone who needs this' or 'get yours booked'",
-            "content_weights": {"engagement": 35, "story": 25, "promo": 25, "myth": 5, "tech_tip": 10},
+            "content_weights": {"engagement": 30, "story": 25, "promo": 25, "myth": 5, "tech_tip": 10, "video": 5},
             "sample_phrases": [
                 "This right here is why we love what we do...",
                 "Nothing beats that feeling when...",
@@ -204,7 +309,7 @@ def seed_personalities(db):
             "emoji_level": "low",
             "post_style": "short statements, challenges, strong opinions, motivational",
             "cta_style": "direct — 'link in bio' or 'DM us to get started'",
-            "content_weights": {"myth": 25, "engagement": 25, "promo": 25, "story": 15, "tech_tip": 10},
+            "content_weights": {"myth": 20, "engagement": 25, "promo": 25, "story": 15, "tech_tip": 10, "video": 5},
             "sample_phrases": [
                 "Let's be honest about this...",
                 "Stop doing this right now...",
@@ -219,7 +324,7 @@ def seed_personalities(db):
             "emoji_level": "medium",
             "post_style": "atmospheric, behind-the-scenes, personality-first, less selling more sharing",
             "cta_style": "soft — 'check it out if you're curious' or 'link in comments'",
-            "content_weights": {"story": 35, "engagement": 25, "promo": 15, "myth": 10, "tech_tip": 15},
+            "content_weights": {"story": 30, "engagement": 25, "promo": 15, "myth": 10, "tech_tip": 15, "video": 5},
             "sample_phrases": [
                 "Been working on something we're proper excited about...",
                 "Behind the scenes of...",
@@ -234,7 +339,7 @@ def seed_personalities(db):
             "emoji_level": "low",
             "post_style": "elegant descriptions, focus on experience and quality, longer-form",
             "cta_style": "exclusive — 'enquire today' or 'limited availability'",
-            "content_weights": {"story": 30, "promo": 30, "engagement": 15, "myth": 10, "tech_tip": 15},
+            "content_weights": {"story": 25, "promo": 30, "engagement": 15, "myth": 10, "tech_tip": 15, "video": 5},
             "sample_phrases": [
                 "There's something special about...",
                 "We believe the details make the difference...",
@@ -261,7 +366,9 @@ def add_client(name, page_id, page_token, category="", notes="", website="", pos
         "morning_hour": 9,
         "lunch_hour": 13,
         "evening_hour": 19,
-        "content_mix": {"tech_tip": 40, "engagement": 30, "promo": 30}
+        "content_mix": {"tech_tip": 40, "engagement": 30, "promo": 30},
+        "perspective": "third_person",
+        "has_shop": False,
     })
     db.execute(
         "INSERT INTO clients (name, category, notes, website, page_id, page_token, active, paused, created_at, post_settings, personality_id, brand_style) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)",
@@ -307,13 +414,15 @@ def get_client(client_id):
 
 def update_client(client_id, **kwargs):
     db = get_db()
-    allowed = ["name", "category", "notes", "website", "page_id", "page_token", "user_token", "active", "paused", "personality_id", "brand_style", "ai_replies_enabled", "ai_daily_limit", "ai_provider", "ai_api_key", "ai_model", "ai_base_url"]
+    allowed = ["name", "category", "notes", "website", "page_id", "page_token", "user_token", "active", "paused", "personality_id", "brand_style", "ai_replies_enabled", "ai_daily_limit", "ai_provider", "ai_api_key", "ai_model", "ai_base_url", "twitter_enabled", "twitter_crosspost"]
+    # Keys that should be merged into the post_settings JSON
+    settings_keys = ["perspective", "has_shop"]
     sets = []
     vals = []
     for k, v in kwargs.items():
         if k in allowed:
             sets.append(f"{k} = ?")
-            vals.append(v)
+            vals.append(json.dumps(v) if isinstance(v, (dict, list)) else v)
         elif k == "post_settings":
             sets.append("post_settings = ?")
             vals.append(json.dumps(v))
@@ -323,6 +432,13 @@ def update_client(client_id, **kwargs):
         elif k == "brand_style":
             sets.append("brand_style = ?")
             vals.append(json.dumps(v))
+        elif k in settings_keys:
+            # Merge into existing post_settings
+            row = db.execute("SELECT post_settings FROM clients WHERE id = ?", (client_id,)).fetchone()
+            current = json.loads(row[0]) if row and row[0] else {}
+            current[k] = v
+            sets.append("post_settings = ?")
+            vals.append(json.dumps(current))
     if sets:
         vals.append(client_id)
         db.execute(f"UPDATE clients SET {', '.join(sets)} WHERE id = ?", vals)
@@ -353,11 +469,33 @@ def toggle_pause(client_id):
     return None
 
 
-def log_post(client_id, post_id, message, content_type, link=""):
+def log_post(client_id, post_id, message, content_type, post_type="", link=""):
     db = get_db()
     db.execute(
-        "INSERT INTO posts (client_id, post_id, message, content_type, link, posted_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (client_id, post_id, message, content_type, link, datetime.now().isoformat())
+        "INSERT INTO posts (client_id, post_id, message, content_type, post_type, link, posted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (client_id, post_id, message, content_type, post_type, link, datetime.now().isoformat())
+    )
+    db.commit()
+    db.close()
+
+
+def log_post_attempt(client_id, post_type="", outcome="", reason="", post_id=""):
+    """Log a posting attempt outcome so failures survive delivery outages."""
+    db = get_db()
+    db.execute(
+        "INSERT INTO post_attempts (client_id, attempted_at, post_type, outcome, reason, post_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (client_id, datetime.now().isoformat(), post_type, outcome, reason, post_id)
+    )
+    db.commit()
+    db.close()
+
+
+def log_twitter_post(client_id, twitter_post_id, message, fb_post_id=""):
+    """Log a Twitter/X post linked to a client, optionally linked to a FB post."""
+    db = get_db()
+    db.execute(
+        "INSERT INTO posts (client_id, post_id, message, content_type, post_type, link, posted_at) VALUES (?, ?, ?, 'twitter', 'twitter', ?, ?)",
+        (client_id, twitter_post_id, message, fb_post_id, datetime.now().isoformat())
     )
     db.commit()
     db.close()
@@ -482,11 +620,284 @@ def add_content_pool(client_id=None, personality_id=None, name="", content_type=
     return pool_id
 
 
+def add_video_to_pool(client_id, name="Auto-generated video", message="", video_path="", hashtags="", link_comment=""):
+    """Add a video content item to a client's content pool."""
+    return add_content_pool(
+        client_id=client_id,
+        name=name,
+        content_type="video",
+        message=message,
+        hashtags=hashtags,
+        link_comment=link_comment,
+    )
+
+
+def update_pool_video_path(pool_id, video_path):
+    """Update the video_path for a content pool item."""
+    db = get_db()
+    db.execute("UPDATE content_pools SET video_path = ? WHERE id = ?", (video_path, pool_id))
+    db.commit()
+    db.close()
+
+
+def get_video_pools(client_id):
+    """Get all video content pool items for a client."""
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM content_pools WHERE client_id = ? AND content_type = 'video' AND enabled = 1 ORDER BY created_at DESC",
+        (client_id,)
+    ).fetchall()
+    db.close()
+    return [dict(r) for r in rows]
+
+
+# -------- Product functions --------
+
+def save_products(client_id, products):
+    """Save scraped products for a client, replacing any existing ones."""
+    db = get_db()
+    db.execute("DELETE FROM products WHERE client_id = ?", (client_id,))
+    now = datetime.now().isoformat()
+    for p in products:
+        db.execute(
+            "INSERT INTO products (client_id, name, description, price, image_url, product_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (client_id, p.get("name", ""), p.get("description", ""), p.get("price", ""),
+             p.get("image_url", ""), p.get("url", ""), now)
+        )
+    db.commit()
+    rows = db.execute("SELECT COUNT(*) FROM products WHERE client_id = ?", (client_id,)).fetchone()[0]
+    db.close()
+    return rows
+
+
+def get_products(client_id):
+    """Get all stored products for a client."""
+    db = get_db()
+    rows = db.execute("SELECT * FROM products WHERE client_id = ? ORDER BY name", (client_id,)).fetchall()
+    db.close()
+    return [dict(r) for r in rows]
+
+
+def delete_products(client_id):
+    """Delete all products for a client."""
+    db = get_db()
+    db.execute("DELETE FROM products WHERE client_id = ?", (client_id,))
+    db.commit()
+    db.close()
+
+
+def scrape_and_store_products(website_url, client_id, max_products=6):
+    """Scrape WooCommerce products and store in DB. Returns (count, error)."""
+    try:
+        from woocommerce import generate_product_posts
+        products = generate_product_posts(website_url, max_products)
+        if not products:
+            return 0, "No products found or no WooCommerce detected"
+        count = save_products(client_id, products)
+        return count, None
+    except Exception as e:
+        return 0, str(e)
+
+
+def generate_product_content_pool(client_id, max_items=6):
+    """Generate content pool items from stored products.
+    Returns number of pool items created."""
+    products = get_products(client_id)
+    if not products:
+        return 0
+
+    # Remove old product-type pool items for this client
+    db = get_db()
+    db.execute("DELETE FROM content_pools WHERE client_id = ? AND content_type = 'product'", (client_id,))
+
+    count = 0
+    now = datetime.now().isoformat()
+    for product in products[:max_items]:
+        name = product.get("name", "")
+        # Strip trailing reference codes like " – IW-SL6" or "- REF-CODE"
+        name = re.sub(r'\s*[–-]\s*[A-Z0-9]+[-–][A-Z0-9]+\s*$', '', name).strip()
+        price = product.get("price", "")
+        desc = product.get("description", "")
+        image = product.get("image_url", "")
+        url = product.get("product_url", "")
+
+        # Generate a conversational post message using the product info
+        msg = f"Check out {name}"
+        if price:
+            msg += f" — {price}"
+        if desc:
+            short_desc = desc[:200]
+            msg += f"\n\n{short_desc}"
+        if url:
+            msg += f"\n\n🔗 {url}"
+
+        db.execute(
+            "INSERT INTO content_pools (client_id, content_type, name, message, link_comment, product_id, product_image, enabled, created_at) VALUES (?, 'product', ?, ?, ?, ?, ?, 1, ?)",
+            (client_id, name, msg, url, product["id"], image, now)
+        )
+        count += 1
+
+    db.commit()
+    db.close()
+    return count
+
+
+def generate_video_for_pool(client_id, dry_run=False):
+    """Generate a video and add it to the client's content pool. Returns (pool_id, video_path, error)."""
+    from video_gen import generate_video_for_client, scrape_website, generate_hyperframes_script
+    from database import get_client, add_video_to_pool, update_pool_video_path
+    
+    client = get_client(client_id)
+    if not client:
+        return None, None, f"Client {client_id} not found"
+    
+    website = client.get("website", "")
+    if not website:
+        return None, None, "No website configured"
+    
+    # Scrape and generate script
+    website_data = scrape_website(website)
+    if not website_data.get("raw_text"):
+        return None, None, "Could not scrape website"
+    
+    brand_style = client.get("brand_style") or {}
+    script, err = generate_hyperframes_script(website_data, client["name"], brand_style)
+    if err:
+        return None, None, f"Script error: {err}"
+    
+    # Generate a short description for the pool message
+    frame_texts = [f.get("text", "") for f in script.get("frames", [])]
+    pool_message = " | ".join(frame_texts[:3])
+    
+    # Add to pool first (to get pool_id)
+    pool_id = add_video_to_pool(
+        client_id=client_id,
+        name=f"Video — {client['name']}",
+        message=pool_message,
+        video_path="",  # Will update after generation
+    )
+    
+    # Now generate the actual video (post directly if not dry_run)
+    video_path, video_id, err = generate_video_for_client(client_id, dry_run=dry_run)
+    
+    if video_path:
+        update_pool_video_path(pool_id, video_path)
+    
+    if err:
+        return pool_id, video_path, err
+    
+    if not dry_run and video_id:
+        # If posted directly, disable the pool item (it's already posted)
+        db = get_db()
+        db.execute("UPDATE content_pools SET enabled = 0 WHERE id = ?", (pool_id,))
+        db.commit()
+        db.close()
+    
+    return pool_id, video_path, None
+
+
 def delete_content_pool(pool_id):
     db = get_db()
     db.execute("DELETE FROM content_pools WHERE id = ?", (pool_id,))
     db.commit()
     db.close()
+
+
+# ============ Performance Tracking ============
+
+def record_follower_snapshot(client_id, follower_count):
+    """Record a daily follower count snapshot for a client."""
+    db = get_db()
+    today = datetime.now().strftime("%Y-%m-%d")
+    now = datetime.now().isoformat()
+    try:
+        db.execute(
+            "INSERT OR REPLACE INTO follower_snapshots (client_id, follower_count, snapshot_date, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (client_id, follower_count, today, now)
+        )
+        db.commit()
+        return True
+    except Exception as e:
+        print(f"[tracking] Failed to record follower snapshot: {e}")
+        return False
+    finally:
+        db.close()
+
+
+def record_post_metrics(client_id, post_id, likes=0, comments=0, shares=0, impressions=0, reactions=0):
+    """Record performance metrics for a specific post."""
+    db = get_db()
+    now = datetime.now().isoformat()
+    try:
+        # Upsert by client_id + post_id
+        existing = db.execute(
+            "SELECT id FROM post_metrics WHERE client_id = ? AND post_id = ?",
+            (client_id, post_id)
+        ).fetchone()
+        if existing:
+            db.execute(
+                "UPDATE post_metrics SET likes=?, comments_count=?, shares=?, "
+                "impressions=?, reactions=?, checked_at=? WHERE id=?",
+                (likes, comments, shares, impressions, reactions, now, existing["id"])
+            )
+        else:
+            db.execute(
+                "INSERT INTO post_metrics (client_id, post_id, likes, comments_count, "
+                "shares, impressions, reactions, checked_at) VALUES (?,?,?,?,?,?,?,?)",
+                (client_id, post_id, likes, comments, shares, impressions, reactions, now)
+            )
+        # Also update the posts table
+        db.execute(
+            "UPDATE posts SET likes=?, comments_count=?, shares=?, checked_at=? "
+            "WHERE client_id=? AND post_id=?",
+            (likes, comments, shares, now, client_id, post_id)
+        )
+        db.commit()
+        return True
+    except Exception as e:
+        print(f"[tracking] Failed to record post metrics: {e}")
+        return False
+    finally:
+        db.close()
+
+
+def get_follower_history(client_id, days=30):
+    """Get follower count history for a client."""
+    db = get_db()
+    rows = db.execute(
+        "SELECT follower_count, snapshot_date FROM follower_snapshots "
+        "WHERE client_id = ? ORDER BY snapshot_date DESC LIMIT ?",
+        (client_id, days)
+    ).fetchall()
+    db.close()
+    return [dict(r) for r in rows]
+
+
+def get_recent_post_metrics(client_id, days=7):
+    """Get recent post performance for a client."""
+    db = get_db()
+    rows = db.execute(
+        "SELECT p.post_id, p.message, pm.likes, pm.comments_count, pm.shares, "
+        "pm.impressions, pm.reactions, pm.checked_at, p.posted_at "
+        "FROM posts p "
+        "LEFT JOIN post_metrics pm ON p.post_id = pm.post_id AND p.client_id = pm.client_id "
+        "WHERE p.client_id = ? AND p.posted_at >= datetime('now', ? || ' days') "
+        "ORDER BY p.posted_at DESC",
+        (client_id, f"-{days}")
+    ).fetchall()
+    db.close()
+    return [dict(r) for r in rows]
+
+
+def get_all_clients():
+    """Get all non-deleted clients for tracking."""
+    db = get_db()
+    rows = db.execute(
+        "SELECT id, name, page_id, page_token, active, paused FROM clients WHERE active = 1"
+    ).fetchall()
+    db.close()
+    return [dict(r) for r in rows]
 
 
 # Init on import

@@ -1,0 +1,13 @@
+file '/projects/fb-page-manager/static/generated_videos/frames_2d634c54/frame_01.png'
+duration 3.0
+file '/projects/fb-page-manager/static/generated_videos/frames_2d634c54/frame_02.png'
+duration 2.5
+file '/projects/fb-page-manager/static/generated_videos/frames_2d634c54/frame_03.png'
+duration 2.5
+file '/projects/fb-page-manager/static/generated_videos/frames_2d634c54/frame_04.png'
+duration 2.5
+file '/projects/fb-page-manager/static/generated_videos/frames_2d634c54/frame_05.png'
+duration 2.5
+file '/projects/fb-page-manager/static/generated_videos/frames_2d634c54/frame_06.png'
+duration 3.0
+file '/projects/fb-page-manager/static/generated_videos/frames_2d634c54/frame_06.png'

@@ -83,10 +83,13 @@ def validate_api_key(key: str) -> bool:
 
 ## 4. Content Safety
 
-### Global Filters (apply to ALL clients)
+### Global Filters (apply to ALL clients and ALL personalities)
+
+**ALL content filters are global.** They apply to every client, every personality, every content type, and every content pool. No client can bypass safety filters by changing personality or content settings.
+
 Located in `personality.py` → `check_content_safety()`
 
-**Blocked content:**
+**Blocked content (global):**
 - Hate speech / discrimination
 - Sexual content
 - Violence / threats
@@ -97,11 +100,31 @@ Located in `personality.py` → `check_content_safety()`
 - Excessive emoji (>5 per line)
 - Word repetition (<40% unique)
 
-**False advertising filter:**
-- Fabricated client stories ("a local business saw 300% growth")
+**False advertising filter (global):**
+- **ALL fabricated client anecdotes** — the system must never invent fictional client stories, testimonials, or case studies. This includes:
+  - "A client came to us..." / "We had a client..." / "One of our clients..."
+  - "They were struggling... we sorted them out..."
+  - "After we... they saw / they got / they noticed..."
+  - "Within X months... they had..."
+  - "Last month / last week we took on..."
+  - "They'd been running / paying / struggling..."
+  - "They rang us / messaged us saying..."
+  - "Their site went from X to Y..."
+  - "We once took on / worked with..."
 - Fake statistics ("studies show 95% of businesses fail")
 - Absolute guarantees ("guaranteed to double your money")
 - Fake urgency ("only 3 spots left today")
+
+**Enforcement in `run_client.py`:**
+- Every piece of content is checked against `check_content_safety()` before posting
+- If content fails, the system tries up to 5 alternative picks
+- If all 5 attempts fail, the post is skipped entirely
+- There is NO fallback to unfiltered content — blocked content never gets posted
+
+**Content pool rules:**
+- Pre-loaded personality templates are audited to pass all global filters
+- Client-specific content pools (added via dashboard) are also checked before posting
+- The "story" content type must NOT contain fabricated client anecdotes — stories should be general observations, industry insights, or clearly hypothetical scenarios
 
 ---
 

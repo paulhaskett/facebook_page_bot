@@ -17,6 +17,7 @@ This document describes the full feature set and requirements for the Facebook P
 - 3 posts per day per client (configurable hours: default 9am, 1pm, 7pm UTC)
 - Content selected from personality-weighted templates
 - Branded image generated per post (Tron/Matrix style)
+- **ASCII art posting:** `--ascii` flag renders pyfiglet text as a CRT terminal-style image
 - Links posted as first comment (not in post body — Facebook penalises link posts)
 - Posts logged to database with type tracking
 
@@ -157,9 +158,10 @@ fb-dashboard/
 ├── run_client.py       # Cron job execution — posting + replies
 ├── personality.py      # Content templates + safety filters
 ├── database.py         # SQLite schema + queries
-├── image_generator.py  # Branded image generation
+├── image_gen.py        # Branded image generation
+├── ascii_gen.py        # ASCII art banners + terminal-style image renderer
 ├── static/
-│   └── index.html      # Dashboard frontend (single file)
+│   └── index.html      # Dashboard frontend (single file, includes ASCII art panel)
 ├── docs/               # Documentation
 │   ├── PROJECT_OVERVIEW.md
 │   └── REQUIREMENTS.md  # This file
@@ -198,8 +200,8 @@ fb-dashboard/
 
 - **Platform:** Raspberry Pi 4 (Linux 6.12.75+rpt-rpi-2712)
 - **IP:** 192.168.0.77
-- **Python:** 3.13.5 in venv at `/opt/data/fb-dashboard-env/`
-- **Database:** SQLite at `/opt/data/fb-dashboard/dashboard.db`
+- **Python:** 3.13.5 in venv at `/projects/fb-page-manager/venv/`
+- **Database:** SQLite at `/projects/fb-page-manager/dashboard.db`
 - **Facebook API:** v18.0
 - **AI Provider:** OpenRouter (openrouter/owl-alpha)
 - **HERMES_HOME:** /opt/data

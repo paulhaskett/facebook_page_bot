@@ -8,6 +8,7 @@ import os
 import math
 import random
 import hashlib
+import urllib.request
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
@@ -17,6 +18,123 @@ FB_SQUARE = (1080, 1080)
 # Cache directory
 CACHE_DIR = Path(os.path.join(os.path.dirname(__file__), "static", "generated_images"))
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Logo cache directory
+LOGO_DIR = Path(os.path.join(os.path.dirname(__file__), "static", "logos"))
+LOGO_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _download_logo(client_name, website_url, page_id=None, page_token=None):
+    """Try to download client logo from Facebook page profile pic, then website.
+    Returns path to cached logo or None."""
+    if not website_url:
+        return None
+    cache_path = LOGO_DIR / f"{client_name.lower().replace(' ', '_')}.png"
+    if cache_path.exists():
+        return str(cache_path)
+    
+    # Try Facebook page profile picture first (most reliable)
+    if page_id and page_token:
+        fb_url = f"https://graph.facebook.com/{page_id}/picture?type=large&access_token={page_token}"
+        try:
+            req = urllib.request.Request(fb_url, headers={
+                "User-Agent": "Mozilla/5.0",
+            })
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = resp.read()
+                if len(data) > 500:
+                    with open(cache_path, "wb") as f:
+                        f.write(data)
+                    try:
+                        from PIL import Image
+                        Image.open(cache_path).verify()
+                        print(f"  Downloaded logo from Facebook page profile pic")
+                        return str(cache_path)
+                    except Exception:
+                        cache_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    
+    base_domain = urllib.request.urlparse(website_url).netloc
+    candidates = [
+        f"https://{base_domain}/images/logo.png",
+        f"https://{base_domain}/logo.png",
+        f"https://{base_domain}/logo.jpg",
+        f"https://{base_domain}/opengraph-image.png",
+        f"https://{base_domain}/og-image.png",
+        f"https://{base_domain}/og.jpg",
+        f"https://{base_domain}/images/logo.jpg",
+        f"https://{base_domain}/img/logo.png",
+        f"https://{base_domain}/img/logo.jpg",
+        f"https://{base_domain}/assets/logo.png",
+        f"https://{base_domain}/favicon.ico",
+    ]
+    for url in candidates:
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            })
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = resp.read()
+                if len(data) < 100:
+                    continue
+                # Quick validation: check content-type header
+                ct = resp.headers.get("Content-Type", "")
+                if "image" not in ct and "icon" not in ct:
+                    continue
+                # Save and validate with PIL
+                with open(cache_path, "wb") as f:
+                    f.write(data)
+                try:
+                    from PIL import Image
+                    Image.open(cache_path).verify()
+                    print(f"  Downloaded logo from {url}")
+                    return str(cache_path)
+                except Exception:
+                    cache_path.unlink(missing_ok=True)
+                    continue
+        except Exception:
+            continue
+    return None
+
+
+def _overlay_logo_on_image(img, logo_path):
+    """Overlay a faded logo watermark centered on the background.
+    Returns the modified image (in-place)."""
+    if not logo_path or not os.path.exists(logo_path):
+        return img
+    try:
+        logo = Image.open(logo_path).convert("RGBA")
+        # Resize to ~70% of canvas width
+        target_w = int(img.width * 0.7) if img.width < img.height else int(img.height * 0.7)
+        ratio = target_w / logo.width
+        target_h = int(logo.height * ratio)
+        if target_h > img.height * 0.7:
+            ratio = (img.height * 0.7) / logo.height
+            target_w = int(logo.width * ratio)
+            target_h = int(logo.height * ratio)
+        logo = logo.resize((target_w, target_h), Image.LANCZOS)
+        
+        # Create a faded version — ~70% transparent
+        faded = Image.new("RGBA", logo.size, (0, 0, 0, 0))
+        for y in range(logo.height):
+            for x in range(logo.width):
+                r, g, b, a = logo.getpixel((x, y))
+                # Only process non-transparent pixels
+                if a > 0:
+                    faded.putpixel((x, y), (r, g, b, int(a * 0.15)))
+        
+        # Center on canvas
+        x = (img.width - target_w) // 2
+        y = (img.height - target_h) // 2
+        
+        if faded.mode == "RGBA":
+            img.paste(faded, (x, y), faded)
+        else:
+            img.paste(faded, (x, y))
+    except Exception as e:
+        print(f"  Logo watermark failed: {e}")
+    return img
 
 
 def hex_to_rgb(hex_colour):
@@ -175,32 +293,88 @@ def _get_fonts():
     return f_title, f_body, f_small, f_tag, f_huge
 
 
+def _truncate_for_image(text, max_chars=350):
+    """Truncate text to fit nicely on an image card.
+
+    Caps at *max_chars*, ending at a sentence boundary (., ?, !)
+    followed by space, newline, or end-of-string so the message never looks cut off.
+    Returns the truncated text (or full text if short enough).
+    """
+    if len(text) <= max_chars:
+        return text
+    # Find best sentence boundary within limit
+    trimmed = text[:max_chars]
+    # Try to find last sentence-ending punctuation followed by space or newline
+    for sep in (". ", ".\n", "? ", "?\n", "! ", "!\n", ".\r", "?\r", "!\r"):
+        idx = trimmed.rfind(sep)
+        if idx > len(trimmed) // 2:  # only use if past halfway point
+            # Include the punctuation but not the trailing space/newline
+            return trimmed[:idx + 1]
+    # Also try period at end of trimmed text (no suffix)
+    if trimmed.endswith(".") or trimmed.endswith("!") or trimmed.endswith("?"):
+        return trimmed
+    # If no sentence boundary, end at last space
+    space = trimmed.rfind(" ")
+    if space > len(trimmed) // 2:
+        return trimmed[:space] + "..."
+    # Last resort: hard cut
+    return trimmed.rstrip() + "..."
+
+
 def generate_post_image(client_name, message, brand_style, content_type="general",
-                         output_path=None, template="auto"):
-    """Generate a branded Tron/Matrix style post image."""
+                         output_path=None, template="auto", website=None,
+                         page_id=None, page_token=None, product_image_url=None,
+                         product_price=None):
+    """Generate a branded Tron/Matrix style post image.
+    Optionally overlays the client logo (from FB page pic or website)."""
+    # Truncate long messages so the image always looks good.
+    # The Facebook caption (passed separately in run_client.py) keeps the full text.
+    message = _truncate_for_image(message)
     colours = brand_style.get("colours") or {
         "primary": "#00ff00", "secondary": "#737373", "accent": "#00ff00",
         "background": "#1b1b1b", "text": "#e1e1e1",
     }
     site_name = brand_style.get("site_name", client_name)
-    vibe = brand_style.get("style_vibe", "modern")
+    vibe = brand_style.get("style_vibe", "clean")
 
     if template == "auto":
         template_map = {
             "tech_tip": "tip_card", "promo": "promo",
             "engagement": "poll", "story": "quote", "myth": "tip_card",
+            "product": "product",
         }
         template = template_map.get(content_type, "minimal")
 
     width, height = FB_SQUARE
-    img = Image.new("RGB", (width, height), hex_to_rgb(colours["background"]))
-    draw = ImageDraw.Draw(img)
 
-    # Draw circuit board background
-    draw_circuit_background(draw, img, colours, width, height)
+    # Special handling for product posts — use product image as background
+    if template == "product" and product_image_url:
+        img = _create_product_background(product_image_url, width, height,
+                                          client_name, website, page_id, page_token)
+        if not img:
+            # Fallback to Tron style if product image fails
+            img = Image.new("RGB", (width, height), hex_to_rgb(colours["background"]))
+            draw = ImageDraw.Draw(img)
+            draw_circuit_background(draw, img, colours, width, height)
+        else:
+            draw = ImageDraw.Draw(img)
+        # Add scanlines for both product and fallback
+        draw_scanlines(img, colours, width, height, opacity=10)
+    else:
+        img = Image.new("RGB", (width, height), hex_to_rgb(colours["background"]))
+        draw = ImageDraw.Draw(img)
 
-    # Add scanlines
-    draw_scanlines(img, colours, width, height, opacity=12)
+        # Draw circuit board background
+        draw_circuit_background(draw, img, colours, width, height)
+
+        # Add scanlines
+        draw_scanlines(img, colours, width, height, opacity=12)
+
+        # Overlay faded logo watermark (before text)
+        if website:
+            logo_path = _download_logo(client_name, website, page_id=page_id, page_token=page_token)
+            if logo_path:
+                _overlay_logo_on_image(img, logo_path)
 
     # Get fonts
     font_title, font_body, font_small, font_tag, font_huge = _get_fonts()
@@ -223,6 +397,10 @@ def generate_post_image(client_name, message, brand_style, content_type="general
     elif template == "poll":
         _draw_tron_poll(draw, img, width, height, colours, site_name, message,
                         font_title, font_body, font_small, font_tag, font_huge, neon, text_col, dim)
+    elif template == "product":
+        _draw_tron_product(draw, img, width, height, colours, site_name, message,
+                            font_title, font_body, font_small, font_tag, font_huge, neon, text_col, dim,
+                            product_price=product_price, vibe=vibe)
     else:
         _draw_tron_minimal(draw, img, width, height, colours, site_name, message,
                            font_title, font_body, font_small, font_tag, font_huge, neon, text_col, dim)
@@ -233,6 +411,217 @@ def generate_post_image(client_name, message, brand_style, content_type="general
 
     img.save(output_path, "PNG", quality=95)
     return output_path
+
+
+def _create_product_background(product_image_url, width, height,
+                                client_name, website, page_id, page_token):
+    """Download product image, resize to fill canvas, darken, and overlay logo.
+    Returns PIL Image or None on failure."""
+    try:
+        from PIL import Image, ImageFilter
+        import urllib.request
+
+        req = urllib.request.Request(product_image_url, headers={
+            "User-Agent": "Mozilla/5.0 (compatible; PDHImageBot/1.0)"
+        })
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = resp.read(500 * 1024)  # 500KB limit
+
+        import io
+        product_img = Image.open(io.BytesIO(data)).convert("RGBA")
+
+        # Resize to cover the canvas (crop to fill)
+        pw, ph = product_img.size
+        scale = max(width / pw, height / ph)
+        new_w = int(pw * scale)
+        new_h = int(ph * scale)
+        product_img = product_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+        # Center crop to square
+        left = (new_w - width) // 2
+        top = (new_h - height) // 2
+        product_img = product_img.crop((left, top, left + width, top + height))
+
+        # Convert to RGB for darkening
+        bg = Image.new("RGB", (width, height), (0, 0, 0))
+        bg.paste(product_img, (0, 0), product_img)
+
+        # Darken with semi-transparent black overlay
+        dark = Image.new("RGB", (width, height), (0, 0, 0))
+        bg = Image.blend(bg, dark, 0.45)  # 45% darkening
+
+        # Overlay faded logo watermark
+        if website:
+            logo_path = _download_logo(client_name, website, page_id=page_id, page_token=page_token)
+            if logo_path:
+                _overlay_logo_on_image(bg, logo_path)
+
+        return bg
+    except Exception as e:
+        print(f"  Product background error: {e}")
+        return None
+
+
+def _draw_tron_product(draw, img, width, height, colours, site_name, message,
+                        font_title, font_body, font_small, font_tag, font_huge,
+                        neon, text_col, dim, product_price=None, vibe="clean"):
+    """Product card — Tron neon (default) or clean brand card (vibe='clean')."""
+    lines = message.split("\n")
+    product_name = lines[0].replace("Check out ", "") if lines else message
+    accent = hex_to_rgb(colours.get("accent", "#00ffcc"))
+
+    if vibe == "clean":
+        # --- CLEAN BRAND CARD (Megaspa style) ---
+        primary = hex_to_rgb(colours.get("primary", "#178087"))
+
+        # Thin brand accent bar at top
+        draw.rectangle([0, 0, width, 4], fill=primary)
+
+        # Gradient overlay at bottom for text readability
+        for i in range(280):
+            alpha = int(200 * (1 - i / 280))
+            draw.rectangle([0, height - 280 + i, width, height - 279 + i],
+                           fill=(0, 0, 0, alpha))
+
+        # Product name — fit within canvas, wrap if needed
+        text = product_name[:80].strip()
+        # Pick a font that fits (try huge, fall back to title, then body)
+        name_font = font_huge
+        bbox = draw.textbbox((0, 0), text, font=name_font)
+        tw = bbox[2] - bbox[0]
+        if tw > width - 80:
+            name_font = font_title
+            bbox = draw.textbbox((0, 0), text, font=name_font)
+            tw = bbox[2] - bbox[0]
+        # If still too wide, wrap to 2 lines
+        if tw > width - 80:
+            # Split at midpoint space
+            mid = len(text) // 2
+            space_idx = text.rfind(" ", 0, mid)
+            if space_idx > 0:
+                line1 = text[:space_idx]
+                line2 = text[space_idx+1:]
+            else:
+                half = len(text) // 2
+                line1 = text[:half]
+                line2 = text[half:]
+            lines_to_draw = [line1, line2]
+        else:
+            lines_to_draw = [text]
+
+        y_start = height // 3
+        y = y_start
+        for i, line in enumerate(lines_to_draw):
+            bbox = draw.textbbox((0, 0), line, font=name_font)
+            tw = bbox[2] - bbox[0]
+            # Safety truncation if still too wide
+            while tw > width - 40 and len(line) > 5:
+                line = line[:-1]
+                bbox = draw.textbbox((0, 0), line, font=name_font)
+                tw = bbox[2] - bbox[0]
+            x = (width - tw) // 2
+            y = y_start + i * (bbox[3] - bbox[1] + 10)
+            # Shadow
+            draw.text((x + 3, y + 3), line, font=name_font, fill=(0, 0, 0, 160))
+            draw.text((x, y), line, font=name_font, fill=(255, 255, 255))
+
+        # Price — smaller, in accent colour below name
+        price = product_price or ""
+        if price:
+            price_text = price.strip()[:30]
+            bbox = draw.textbbox((0, 0), price_text, font=font_title)
+            tw = bbox[2] - bbox[0]
+            px = (width - tw) // 2
+            py = y + (bbox[3] - bbox[1]) + 30
+            for ox, oy in [(2, 2), (0, 0)]:
+                draw.text((px + ox, py + oy), price_text, font=font_title,
+                          fill=(0, 0, 0, 160) if ox else tuple(accent))
+
+        # Subtle CTA at bottom
+        cta = "Visit our shop  →"
+        bbox = draw.textbbox((0, 0), cta, font=font_body)
+        tw = bbox[2] - bbox[0]
+        cx = (width - tw) // 2
+        cy = height - 55
+        draw.text((cx + 1, cy + 1), cta, font=font_body, fill=(0, 0, 0, 120))
+        draw.text((cx, cy), cta, font=font_body, fill=tuple(accent))
+        return
+
+    # --- TRON NEON PRODUCT CARD (default) ---
+    # Top neon accent bar (glow)
+    for i in range(6):
+        fade = tuple(c // (i + 1) for c in accent)
+        draw.rectangle([0, i, width, i + 1], fill=fade)
+
+    # Semi-transparent gradient panel at bottom for readability
+    for i in range(240):
+        alpha = int(180 * (1 - i / 240))
+        draw.rectangle([0, height - 240 + i, width, height - 239 + i],
+                       fill=(0, 0, 0, alpha))
+
+    # Small badge panel at top-left
+    badge_h = 36
+    draw.rectangle([30, 30, 180, 30 + badge_h], fill=(*accent, 200))
+    bbox = draw.textbbox((0, 0), "  SHOP  ", font=font_tag)
+    tw = bbox[2] - bbox[0]
+    draw.text((30 + (150 - tw) // 2, 34), "  SHOP  ",
+              font=font_tag, fill=(0, 0, 0))
+
+    # Product name — fit within canvas
+    text = product_name[:80].strip()
+    name_font = font_huge
+    bbox = draw.textbbox((0, 0), text, font=name_font)
+    tw = bbox[2] - bbox[0]
+    if tw > width - 80:
+        name_font = font_title
+        bbox = draw.textbbox((0, 0), text, font=name_font)
+        tw = bbox[2] - bbox[0]
+    # Wrap to 2 lines if still too wide
+    if tw > width - 80:
+        mid = len(text) // 2
+        space_idx = text.rfind(" ", 0, mid)
+        line1 = text[:space_idx] if space_idx > 0 else text[:len(text)//2]
+        line2 = text[space_idx+1:] if space_idx > 0 else text[len(text)//2:]
+        lines_to_draw = [line1, line2]
+    else:
+        lines_to_draw = [text]
+
+    y_start = height // 3
+    y = y_start
+    for i, line in enumerate(lines_to_draw):
+        bbox = draw.textbbox((0, 0), line, font=name_font)
+        tw = bbox[2] - bbox[0]
+        while tw > width - 40 and len(line) > 5:
+            line = line[:-1]
+            bbox = draw.textbbox((0, 0), line, font=name_font)
+            tw = bbox[2] - bbox[0]
+        x = (width - tw) // 2
+        y = y_start + i * (bbox[3] - bbox[1] + 10)
+        for ox, oy in [(3, 3), (-1, -1), (1, -1), (-1, 1)]:
+            draw.text((x + ox, y + oy), line, font=name_font, fill=(0, 0, 0, 80))
+        draw.text((x, y), line, font=name_font, fill=(255, 255, 255))
+
+    # Price — neon, centred below name
+    price = product_price or ""
+    if price:
+        price_text = price.strip()[:30]
+        bbox = draw.textbbox((0, 0), price_text, font=font_title)
+        tw = bbox[2] - bbox[0]
+        px = (width - tw) // 2
+        py = y + (bbox[3] - bbox[1]) + 40
+        for ox, oy in [(2, 2), (-1, -1)]:
+            draw.text((px + ox, py + oy), price_text, font=font_title,
+                      fill=(0, 0, 0, 80) if ox else tuple(neon))
+        draw.text((px, py), price_text, font=font_title, fill=tuple(neon))
+
+    # CTA at bottom
+    cta = "Visit our shop  →"
+    bbox = draw.textbbox((0, 0), cta, font=font_body)
+    tw = bbox[2] - bbox[0]
+    cx = (width - tw) // 2
+    cy = height - 60
+    draw.text((cx + 1, cy + 1), cta, font=font_body, fill=(0, 0, 0, 80))
+    draw.text((cx, cy), cta, font=font_body, fill=tuple(neon))
 
 
 def _draw_tron_tip_card(draw, img, width, height, colours, site_name, message,
@@ -317,23 +706,36 @@ def _draw_tron_promo(draw, img, width, height, colours, site_name, message,
     sw = bbox[2] - bbox[0]
     draw_glow_text(draw, site_name.upper(), (width - sw) // 2, 60, font_tag, neon, text_col, 3)
 
-    # Main message — large, neon glow for key words, readable body
-    margin = 120
+    # Main message — pick font based on length
+    margin = 100
     max_w = width - margin * 2
-    lines = _wrap_text(message, font_title, max_w, draw)
-    line_height = 60
-    total_h = len(lines) * line_height
+    # Choose font: body (34) for longer messages, title (48) for short punchy ones
+    msg_font = font_body if len(message) > 100 else font_title
+    line_height = msg_font.size + 10
+    # Split on paragraph breaks, wrap each paragraph
+    paragraphs = message.split("\n")
+    all_lines = []
+    for para in paragraphs:
+        para = para.strip()
+        if not para:
+            all_lines.append("")  # blank line for paragraph gap
+            continue
+        wrapped = _wrap_text(para, msg_font, max_w, draw)
+        all_lines.extend(wrapped)
+    total_h = len(all_lines) * line_height
     start_y = (height - total_h) // 2
 
-    for i, line in enumerate(lines):
-        bbox = draw.textbbox((0, 0), line, font=font_title)
+    for i, line in enumerate(all_lines):
+        if not line:
+            continue
+        bbox = draw.textbbox((0, 0), line, font=msg_font)
         lw = bbox[2] - bbox[0]
         x = (width - lw) // 2
         # First line gets neon glow, rest is clean readable text
         if i == 0:
-            draw_glow_text(draw, line, x, start_y + i * line_height, font_title, neon, text_col, 3)
+            draw_glow_text(draw, line, x, start_y + i * line_height, msg_font, neon, text_col, 3)
         else:
-            draw.text((x, start_y + i * line_height), line, fill=text_col, font=font_title)
+            draw.text((x, start_y + i * line_height), line, fill=text_col, font=msg_font)
 
     # CTA at bottom
     cta = "Get in touch"

@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0">
+<title>Tron Dissolve</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:#000;display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif}
+  .container{display:flex;flex-direction:column;align-items:center;gap:8px;width:100%;max-width:1100px;padding:10px}
+  .canvas-wrap{width:100%;display:flex;justify-content:center}
+  canvas{display:block;border-radius:6px;max-width:100%;max-height:calc(100vh-170px)}
+  .controls{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center}
+  .controls button,.controls select{
+    padding:7px 12px;background:#111;border:1px solid #333;border-radius:6px;color:#aaa;font-size:12px;cursor:pointer;font-family:inherit
+  }
+  .controls button:hover{background:#222}
+  .controls button.rec{background:#2a0a0a;border-color:#6a1a1a;color:#ff6b6b}
+  .controls button.rec.active{background:#4a0a0a;animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.5}}
+  .controls button.action{background:#0a2a1a;border-color:#1a6a3a;color:#6f6}
+  .controls label{color:#666;font-size:12px;display:flex;align-items:center;gap:4px}
+  .controls input[type=range]{width:70px;accent-color:#0f0}
+  .status{color:#444;font-size:11px;font-family:monospace;height:14px;text-align:center}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="canvas-wrap" id="canvasWrap"></div>
+  <div class="controls">
+    <select id="clientSelect">
+      <option value="pdh">PDH Web Development</option>
+      <option value="megaspa">Megaspa Hot Tubs</option>
+    </select>
+    <button id="sceneBtn" class="action" onclick="nextScene()">▶ Dissolve</button>
+    <button id="recBtn" class="rec" onclick="toggleRecord()">● WebM</button>
+    <button id="gifBtn" class="rec" onclick="toggleGif()">● GIF</button>
+    <button onclick="saveFrame()">PNG</button>
+    <label>Speed <input type="range" id="speedRange" min="1" max="12" step="1" value="5"></label>
+    <label>Trails <input type="range" id="trailRange" min="1" max="20" step="1" value="6"></label>
+  </div>
+  <div class="status" id="status">Loading...</div>
+</div>
+<script src="p5.min.js"></script>
+<script src="gif.js"></script>
+<script>
+// ============================================================
+const BRANDS={
+  pdh:{name:'PDH Web Development',c:'#00ff00',a:'#88ff00',logo:'../logos/pdh_web_development.png'},
+  megaspa:{name:'Megaspa Hot Tubs',c:'#20b2aa',a:'#4fe0d0',logo:'../logos/megaspa_fb.jpg'}
+};
+let pts=[],nodes=[],gridNodes=[],logoImg=null,trailBuf=null,logoPixels=null;
+let mc=[0,255,0],brandKey='pdh',t=0;
+let spd=5,trailLife=6;
+let scene='idle',sceneTimer=0;
+let isRec=false,rec=null,chunks=[];
+let isGifRec=false,gifFrames=[];
+
+// ============================================================
+function setup(){
+  let sz=Math.min(window.innerHeight-180,1080,window.innerWidth-20);
+  let cn=createCanvas(sz,sz);cn.parent('canvasWrap');
+  pixelDensity(1);colorMode(RGB,255);
+  trailBuf=createGraphics(width,height);trailBuf.background(0);
+  loadBrand('pdh');
+}
+
+// ============================================================
+function sampleLogo(img,cnt){
+  let w=img.width,h=img.height;
+  img.loadPixels();let px=img.pixels;
+  function isLogo(x,y){
+    if(x<0||x>=w||y<0||y>=h)return false;
+    let i=(y*w+x)*4;
+    return 0.299*px[i]+0.587*px[i+1]+0.114*px[i+2]>50;
+  }
+  let edgeCand=[],bodyCand=[];
+  let st=ceil(sqrt(w*h/max(cnt*4,100)));
+  for(let y=0;y<h;y+=st)for(let x=0;x<w;x+=st){
+    if(!isLogo(x,y))continue;
+    let isEdge=false;
+    for(let dy=-1;dy<=1&&!isEdge;dy++)for(let dx=-1;dx<=1&&!isEdge;dx++){
+      if(dx===0&&dy===0)continue;
+      if(!isLogo(x+dx,y+dy))isEdge=true;
+    }
+    if(isEdge)edgeCand.push({x:x/w,y:y/h});
+    else bodyCand.push({x:x/w,y:y/h});
+  }
+  let ns=[];
+  let ec=min(cnt*0.6,edgeCand.length);
+  for(let i=0;i<ec;i++)ns.push(edgeCand[floor(random(edgeCand.length))]);
+  let bc=cnt-ns.length;
+  for(let i=0;i<bc;i++){
+    if(bodyCand.length)ns.push(bodyCand[floor(random(bodyCand.length))]);
+    else ns.push(edgeCand[floor(random(edgeCand.length))]);
+  }
+  return ns;
+}
+
+// ============================================================
+function buildLogoMask(img,gCols,gRows){
+  let mask=new Array(gCols*gRows).fill(false);
+  img.loadPixels();let px=img.pixels;
+  let iw=img.width,ih=img.height;
+  let st=max(1,floor(sqrt(iw*ih/(gCols*gRows*2))));
+  for(let y=0;y<ih;y+=st)for(let x=0;x<iw;x+=st){
+    let i=(y*iw+x)*4;
+    let br=0.299*px[i]+0.587*px[i+1]+0.114*px[i+2];
+    if(br>50){
+      let col=floor((x/iw)*gCols),row=floor((y/ih)*gRows);
+      if(col>=0&&col<gCols&&row>=0&&row<gRows)mask[row*gCols+col]=true;
+    }
+  }
+  return mask;
+}
+
+// ============================================================
+function buildGridNetwork(cols,rows,mask){
+  gridNodes=[];
+  let spX=width/(cols+1),spY=height/(rows+1);
+  let nodeMap={};
+  // First pass: create nodes only where mask is true
+  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+    if(mask&&!mask[j*cols+i])continue;
+    let key=i+','+j;
+    nodeMap[key]=gridNodes.length;
+    gridNodes.push({x:(i+1)*spX,y:(j+1)*spY,gi:i,gj:j,nbrs:[]});
+  }
+  // Second pass: connect to orthogonal neighbours
+  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+    if(mask&&!mask[j*cols+i])continue;
+    let key=i+','+j;
+    let ni=nodeMap[key];
+    if(ni===undefined)continue;
+    if(i>0){let lk=(i-1)+','+j;if(nodeMap[lk]!==undefined)gridNodes[ni].nbrs.push(nodeMap[lk]);}
+    if(i<cols-1){let rk=(i+1)+','+j;if(nodeMap[rk]!==undefined)gridNodes[ni].nbrs.push(nodeMap[rk]);}
+    if(j>0){let uk=i+','+(j-1);if(nodeMap[uk]!==undefined)gridNodes[ni].nbrs.push(nodeMap[uk]);}
+    if(j<rows-1){let dk=i+','+(j+1);if(nodeMap[dk]!==undefined)gridNodes[ni].nbrs.push(nodeMap[dk]);}
+  }
+}
+
+// ============================================================
+// Sample logo brightness at a canvas (x,y) coordinate (height map)
+// ============================================================
+function logoBright(x,y){
+  if(!logoPixels||!logoImg)return 0;
+  let pad=width*0.02,aw=width-pad*2,ah=height-pad*2;
+  let lx=(x-pad)/aw,ly=(y-pad)/ah;
+  if(lx<0||lx>1||ly<0||ly>1)return 0;
+  let px=constrain(floor(lx*logoImg.width),0,logoImg.width-1);
+  let py=constrain(floor(ly*logoImg.height),0,logoImg.height-1);
+  let i=(py*logoImg.width+px)*4;
+  return 0.299*logoPixels[i]+0.587*logoPixels[i+1]+0.114*logoPixels[i+2];
+}
+
+// ============================================================
+function initPts(){
+  pts=[];
+  for(let i=0;i<nodes.length;i++){
+    let n=nodes[i];
+    pts.push({
+      x:n.x,y:n.y,hx:n.x,hy:n.y,vx:0,vy:0,
+      sz:random(1.5,3),ph:random(TWO_PI),ho:random(1),al:random(160,220),
+      ni:i,gridNi:gridNodes.length?floor(random(gridNodes.length)):0,
+      gridPrev:null,gridTg:null,stuckCount:0,heightMap:0
+    });
+  }
+}
+
+// ============================================================
+function loadBrand(k){
+  brandKey=k;let b=BRANDS[k];mc=[red(color(b.c)),green(color(b.c)),blue(b.c)];
+  document.getElementById('status').textContent='Loading...';background(0);
+  loadImage(b.logo,img=>{
+    logoImg=img;
+    img.loadPixels();logoPixels=img.pixels;
+    let pad=width*0.02,aw=width-pad*2,ah=height-pad*2;
+    nodes=sampleLogo(img,600).map(s=>({x:pad+s.x*aw,y:pad+s.y*ah}));
+    let mask=buildLogoMask(img,30,30);
+    buildGridNetwork(30,30,mask);
+    initPts();
+    trailBuf.background(0);
+    scene='idle';sceneTimer=0;
+    document.getElementById('sceneBtn').textContent='▶ Dissolve';
+    document.getElementById('status').textContent=`${nodes.length} pts · ${gridNodes.length} grid nodes · ${b.name}`;
+  },()=>{
+    for(let i=0;i<600;i++)nodes.push({x:random(width*.15,width*.85),y:random(height*.15,height*.85)});
+    buildGridNetwork(10,10,null);
+    initPts();trailBuf.background(0);
+    document.getElementById('status').textContent='Random mode';
+  });
+}
+
+// ============================================================
+function drawLogoWatermark(){
+  if(!logoImg)return;
+  push();imageMode(CENTER);
+  let ld=min(width,height)*0.85;
+  for(let r=4;r>=1;r--){tint(255,10/r);image(logoImg,width/2,height/2,ld+r*8,ld+r*8);}
+  tint(255,160);image(logoImg,width/2,height/2,ld,ld);
+  noTint();imageMode(CORNER);pop();
+}
+
+// ============================================================
+function drawBackgroundGrid(){
+  let cx=width/2,cy=height*0.55;
+  push();
+  stroke(mc[0],mc[1],mc[2],10);strokeWeight(1);
+  for(let i=0;i<20;i++){
+    let a=map(i,0,20,-PI*0.5,PI*0.5);
+    line(cx+cos(a)*width*0.02,cy+sin(a)*height*0.02,cx+cos(a)*width*0.65,cy+sin(a)*height*0.65);
+  }
+  for(let i=0;i<24;i++){
+    let p=i/24,y=cy+(height-cy)*p*p,sp=width*(0.1+p*0.85);
+    stroke(mc[0],mc[1],mc[2],12*(1-p));
+    line(cx-sp/2,y,cx+sp/2,y);
+  }
+  pop();
+}
+
+// ============================================================
+// Draw logo-shaped circuit grid lines
+// ============================================================
+function drawCircuitGrid(){
+  if(scene!=='flow'||!gridNodes.length)return;
+  push();noFill();stroke(mc[0],mc[1],mc[2],7);strokeWeight(0.5);
+  let drawn={};
+  for(let g of gridNodes){
+    for(let nIdx of g.nbrs){
+      let t=gridNodes[nIdx];
+      let key=min(g.gi*1000+g.gj,t.gi*1000+t.gj)+'-'+max(g.gi*1000+g.gj,t.gi*1000+t.gj);
+      if(drawn[key])continue;
+      drawn[key]=true;
+      line(g.x,g.y,t.x,t.y);
+    }
+  }
+  stroke(mc[0],mc[1],mc[2],18);strokeWeight(2);
+  for(let g of gridNodes){point(g.x,g.y);}
+  pop();
+}
+
+// ============================================================
+let cs,cols,drops=[];
+function initRain(){
+  cs=max(10,floor(width/45));
+  cols=floor(width/cs)+1;
+  for(let i=0;i<cols;i++){
+    let len=floor(random(5,15));
+    drops.push({x:i*cs,y:random(-height,0),spd:random(2,6),len,
+      chars:Array.from({length:len},()=>'ｱｲｳｴｵ'[floor(random(5))])});
+  }
+}
+function drawRain(){
+  for(let ci=0;ci<cols;ci+=3){
+    let d=drops[ci];d.y+=d.spd*spd*0.4;
+    if(d.y>height+d.len*cs){d.y=-d.len*cs;d.spd=random(3,8);}
+    for(let j=0;j<d.len;j++){
+      let cy=d.y-j*cs;if(cy<0||cy>height)continue;
+      let br=j===0?0.45:map(j,0,d.len-1,0.22,0.006);
+      if(br<0.01)continue;
+      let ctx=drawingContext;
+      ctx.save();ctx.globalAlpha=br*0.35;
+      ctx.font=cs*0.8+'px monospace';ctx.textAlign='center';ctx.textBaseline='middle';
+      if(j===0){ctx.shadowColor='rgba('+mc[0]+','+mc[1]+','+mc[2]+',0.5)';ctx.shadowBlur=8;}
+      ctx.fillStyle=j===0?`rgba(200,255,200,0.6)`: `rgba(${mc[0]},${mc[1]},${mc[2]},${br*0.35})`;
+      ctx.fillText(d.chars[j],d.x+cs/2,cy+cs/2);
+      ctx.restore();
+    }
+  }
+}
+
+// ============================================================
+// SCENES
+// ============================================================
+function nextScene(){
+  if(scene==='idle'){
+    scene='logo';sceneTimer=0;
+    document.getElementById('sceneBtn').textContent='⏳ Animating...';
+    for(let p of pts){p.x=nodes[p.ni].x;p.y=nodes[p.ni].y;p.vx=0;p.vy=0;}
+    document.getElementById('status').textContent='✦ Logo';
+  }else if(scene==='flow'){
+    scene='reform';sceneTimer=0;
+    document.getElementById('sceneBtn').textContent='▶ Dissolve';
+    document.getElementById('status').textContent='◌ Reforming...';
+    for(let p of pts){
+      let best=0,bestD=Infinity;
+      for(let i=0;i<nodes.length;i++){
+        let d=dist(p.x,p.y,nodes[i].x,nodes[i].y);
+        if(d<bestD){bestD=d;best=i;}
+      }
+      p.ni=best;
+      p.x=nodes[best].x;p.y=nodes[best].y;
+      p.vx=0;p.vy=0;
+    }
+  }
+}
+
+function runScene(){
+  switch(scene){
+    case 'logo':{
+      sceneTimer+=deltaTime/1000;
+      for(let p of pts){
+        let n=nodes[p.ni];
+        p.vx+=(n.x-p.x)*0.25;p.vy+=(n.y-p.y)*0.25;
+        p.vx*=0.85;p.vy*=0.85;
+        p.x+=p.vx;p.y+=p.vy;
+        p.heightMap=logoBright(p.x,p.y)/255;
+      }
+      if(sceneTimer>2.5){
+        scene='flow';sceneTimer=0;
+        document.getElementById('sceneBtn').textContent='▶ Reform';
+        document.getElementById('status').textContent='▸ Circuit Flow';
+        for(let p of pts){
+          if(!gridNodes.length){p.stuckCount=99;continue;}
+          // Nearest grid node from logo position
+          let best=0,bestD=Infinity;
+          for(let i=0;i<gridNodes.length;i++){
+            let d=dist(p.x,p.y,gridNodes[i].x,gridNodes[i].y);
+            if(d<bestD){bestD=d;best=i;}
+          }
+          p.gridNi=best;
+          p.gridPrev=null;p.gridTg=null;p.stuckCount=0;
+          p.gridTg=best; // glide into position first
+        }
+        trailBuf.background(0);
+      }
+    }break;
+
+    case 'dissolve':{
+      sceneTimer+=deltaTime/1000;
+      for(let p of pts){
+        p.vx+=random(-0.3,0.3)*spd*0.3;
+        p.vx*=0.97;p.vy*=0.97;
+        p.x+=p.vx;p.y+=p.vy;
+      }
+      if(sceneTimer>2){
+        scene='flow';sceneTimer=0;
+        document.getElementById('sceneBtn').textContent='▶ Reform';
+        document.getElementById('status').textContent='▸ Circuit Flow';
+        for(let p of pts){
+          if(!gridNodes.length){p.stuckCount=99;continue;}
+          // Find nearest grid node to current position — no teleporting
+          let best=0,bestD=Infinity;
+          for(let i=0;i<gridNodes.length;i++){
+            let d=dist(p.x,p.y,gridNodes[i].x,gridNodes[i].y);
+            if(d<bestD){bestD=d;best=i;}
+          }
+          p.gridNi=best;
+          p.gridPrev=null;p.gridTg=null;p.stuckCount=0;
+          // Don't snap x,y — let them glide there naturally
+          p.gridTg=best; // first target = own node (settle in)
+        }
+        trailBuf.background(0);
+      }
+    }break;
+
+    case 'flow':{
+      sceneTimer+=deltaTime/1000;
+      for(let p of pts){
+        // Height map influence — sample logo brightness at particle position
+        let br=logoBright(p.x,p.y)/255; // 0-1
+        p.heightMap=br;
+
+        // If stuck or no grid target, pick a new one
+        if(p.gridTg===null||p.stuckCount>5){
+          // Teleport to a random grid node to shake free
+          p.gridNi=floor(random(gridNodes.length));
+          p.gridPrev=null;
+          p.x=gridNodes[p.gridNi].x;
+          p.y=gridNodes[p.gridNi].y;
+          p.stuckCount=0;
+          pickNextGridTarget(p);
+          continue;
+        }
+
+        let tar=gridNodes[p.gridTg];
+        let dx=tar.x-p.x,dy=tar.y-p.y;
+        let d=sqrt(dx*dx+dy*dy);
+
+        if(d<3){
+          // Arrived at target — move to next
+          p.gridPrev=p.gridNi;
+          p.gridNi=p.gridTg;
+          p.x=tar.x;p.y=tar.y;
+          pickNextGridTarget(p);
+          continue;
+        }
+
+        let st=spd*0.6*(0.3+1.2*p.heightMap); // height map: brighter = faster
+        p.vx+=(dx/d)*st*0.12;p.vy+=(dy/d)*st*0.12;
+        p.vx*=0.92;p.vy*=0.92;
+        let s=sqrt(p.vx*p.vx+p.vy*p.vy);
+        if(s>st){p.vx=(p.vx/s)*st;p.vy=(p.vy/s)*st;}
+        p.x+=p.vx;p.y+=p.vy;
+
+        // Count frames with almost no movement
+        if(abs(p.vx)+abs(p.vy)<0.05)p.stuckCount++;
+        else p.stuckCount=0;
+      }
+
+      if(sceneTimer>16){
+        scene='logo';sceneTimer=0;
+        document.getElementById('sceneBtn').textContent='▶ Reform';
+        document.getElementById('status').textContent='✦ Logo';
+        for(let p of pts){
+          let best=0,bestD=Infinity;
+          for(let i=0;i<nodes.length;i++){
+            let d=dist(p.x,p.y,nodes[i].x,nodes[i].y);
+            if(d<bestD){bestD=d;best=i;}
+          }
+          p.ni=best;
+          p.x=nodes[best].x;p.y=nodes[best].y;
+          p.vx=0;p.vy=0;
+        }
+        trailBuf.background(0);
+      }
+    }break;
+
+    case 'reform':{
+      sceneTimer+=deltaTime/1000;
+      let allHome=true;
+      for(let p of pts){
+        let n=nodes[p.ni];
+        if(abs(n.x-p.x)>1||abs(n.y-p.y)>1){
+          allHome=false;
+          p.vx+=(n.x-p.x)*0.08;p.vy+=(n.y-p.y)*0.08;
+          p.vx*=0.9;p.vy*=0.9;
+          p.x+=p.vx;p.y+=p.vy;
+          p.heightMap=logoBright(p.x,p.y)/255;
+        }else{p.x=n.x;p.y=n.y;p.vx=0;p.vy=0;}
+      }
+      if(allHome){
+        scene='idle';
+        document.getElementById('sceneBtn').textContent='▶ Dissolve';
+        document.getElementById('status').textContent='Ready';
+      }
+    }break;
+  }
+}
+
+// ============================================================
+// Pick the next target on the logo-shaped circuit grid
+// Avoids going back where we came from (preferred), but if
+// there's only one neighbour, use it and don't get stuck.
+// ============================================================
+function pickNextGridTarget(p){
+  let n=gridNodes[p.gridNi];
+  if(!n||!n.nbrs||!n.nbrs.length){
+    // Dead-end node — jump to a random active node
+    p.gridNi=floor(random(gridNodes.length));
+    p.x=gridNodes[p.gridNi].x;
+    p.y=gridNodes[p.gridNi].y;
+    p.gridPrev=null;
+    n=gridNodes[p.gridNi];
+    if(!n||!n.nbrs||!n.nbrs.length){p.gridTg=null;return;}
+  }
+
+  let candidates=n.nbrs.slice();
+  // Remove previous node from candidates if we have other options
+  if(candidates.length>1&&p.gridPrev!==null){
+    let idx=candidates.indexOf(p.gridPrev);
+    if(idx>=0)candidates.splice(idx,1);
+  }
+
+  // Pick a random candidate (prefer going straight-ish)
+  let choice=candidates[floor(random(candidates.length))];
+  p.gridPrev=p.gridNi;
+  p.gridTg=choice;
+}
+
+// ============================================================
+function draw(){
+  t+=deltaTime*0.001;
+  background(0);
+
+  drawBackgroundGrid();
+  drawLogoWatermark();
+  drawCircuitGrid();
+  if(scene!=='idle')runScene();
+
+  // Fade trails
+  let fadeAmt=constrain(map(trailLife,1,20,2,15),2,15);
+  trailBuf.push();trailBuf.noStroke();
+  trailBuf.fill(mc[0]*0.02,mc[1]*0.02,mc[2]*0.02,fadeAmt);
+  trailBuf.rect(0,0,width,height);
+  trailBuf.pop();
+
+  // Draw particles
+  noStroke();
+  let pal=[color(BRANDS[brandKey].c),color(BRANDS[brandKey].a),color(200,255,230)];
+  let isFlow=scene==='flow';
+  for(let p of pts){
+    let ci=floor(((t*5+p.ho*360)/360*pal.length))%pal.length;
+    let c=pal[ci];
+    let alpha=p.al*(0.6+0.4*sin(t*2+p.ph));
+
+    // Height map glow during flow
+    let hmGlow=isFlow?(p.heightMap||0):1;
+
+    // Trail
+    if(isFlow){
+      trailBuf.stroke(red(c),green(c),blue(c),alpha*0.3*hmGlow);
+      trailBuf.strokeWeight(p.sz*0.4*hmGlow);
+      trailBuf.line(p.x,p.y,p.x-p.vx*5,p.y-p.vy*5);
+    }else if(scene==='logo'){
+      trailBuf.stroke(red(c),green(c),blue(c),alpha*0.12);
+      trailBuf.strokeWeight(p.sz*0.3);
+      trailBuf.line(p.x,p.y,p.x-p.vx*3,p.y-p.vy*3);
+    }
+
+    // Particle dot - size varies with height map during flow
+    let dotSz=p.sz*(0.5+0.8*hmGlow);
+    fill(red(c),green(c),blue(c),alpha*hmGlow);
+    circle(p.x,p.y,dotSz);
+
+    // Glow ring follows height map
+    if(isFlow){
+      fill(red(c),green(c),blue(c),alpha*0.12*hmGlow);
+      circle(p.x,p.y,dotSz*3);
+    }
+  }
+
+  push();blendMode(ADD);image(trailBuf,0,0);blendMode(BLEND);pop();
+
+  drawRain();
+
+  if(isRec)document.getElementById('status').textContent=`● REC ${nf(round(millis()/1000),2)}s`;
+  if(isGifRec&&frameCount%5===0)gifFrames.push(drawingContext.getImageData(0,0,width,height));
+}
+
+// ============================================================
+// RECORDING
+// ============================================================
+function toggleRecord(){
+  let btn=document.getElementById('recBtn');
+  if(!isRec){
+    let can=document.querySelector('canvas');if(!can)return;
+    let st=can.captureStream(20);chunks=[];
+    let mt='video/webm';
+    for(let t of['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']){
+      if(MediaRecorder.isTypeSupported(t)){mt=t;break;}
+    }
+    try{rec=new MediaRecorder(st,{mimeType:mt});}catch(e){rec=new MediaRecorder(st);}
+    rec.ondataavailable=e=>{if(e.data.size>0)chunks.push(e.data)};
+    rec.onstop=downloadVideo;rec.start();
+    isRec=true;btn.classList.add('active');btn.textContent='■ Stop';
+    document.getElementById('status').textContent='● Recording WebM';
+  }else{
+    rec.stop();isRec=false;btn.classList.remove('active');btn.textContent='● WebM';
+  }
+}
+function downloadVideo(){
+  let b=new Blob(chunks,{type:'video/webm'});
+  let u=URL.createObjectURL(b);
+  let a=document.createElement('a');a.href=u;a.download='tron-'+brandKey+'.webm';
+  a.click();URL.revokeObjectURL(u);
+  document.getElementById('status').textContent=`Downloaded ${nf(round(b.size/1024),1)} KB WebM`;
+}
+
+function toggleGif(){
+  let btn=document.getElementById('gifBtn');
+  if(!isGifRec){
+    gifFrames=[];isGifRec=true;
+    btn.classList.add('active');btn.textContent='■ Stop GIF';
+    document.getElementById('status').textContent='● Recording GIF frames...';
+  }else{
+    isGifRec=false;btn.classList.remove('active');btn.textContent='● GIF';
+    renderGif();
+  }
+}
+function renderGif(){
+  let g=new GIF({workers:2,quality:10,width:width,height:height,workerScript:'gif.worker.js'});
+  for(let d of gifFrames)g.addFrame(d,{copy:true,delay:8});
+  g.on('progress',p=>{document.getElementById('status').textContent=`GIF ${nf(round(p*100),0)}%`});
+  g.on('finished',blob=>{
+    let u=URL.createObjectURL(blob);
+    let a=document.createElement('a');a.href=u;a.download='tron-'+brandKey+'.gif';
+    a.click();URL.revokeObjectURL(u);
+    document.getElementById('status').textContent=`Downloaded ${nf(round(blob.size/1024),1)} KB GIF`;
+    gifFrames=[];
+  });
+  g.render();
+}
+function saveFrame(){saveCanvas('tron-'+brandKey+'-'+nf(frameCount,4),'png')}
+
+// ============================================================
+document.getElementById('clientSelect').addEventListener('change',function(){loadBrand(this.value)});
+document.getElementById('speedRange').addEventListener('input',function(){spd=parseInt(this.value)});
+document.getElementById('trailRange').addEventListener('input',function(){trailLife=parseInt(this.value)});
+document.getElementById('status').textContent='Ready';
+initRain();
+</script>
+</body>
+</html>

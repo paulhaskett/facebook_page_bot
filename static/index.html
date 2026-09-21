@@ -40,6 +40,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .btn-primary:hover{background:#c73650}
 .btn-secondary{background:#0f3460;color:#e0e0e0}
 .btn-secondary:hover{background:#1a4a7a}
+.btn-warning{background:#e9c46a;color:#1a1a2e;font-weight:600}
+.btn-warning:hover{background:#f4a261}
+.btn-warning:disabled{opacity:0.6;cursor:not-allowed}
 .btn-danger{background:#3d0000;color:#e94560;border:1px solid #e94560}
 .btn-danger:hover{background:#e94560;color:#fff}
 .btn-success{background:#1b4332;color:#52b788;border:1px solid #52b788}
@@ -57,6 +60,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .type.myth{background:#2d1a3d;color:#b070e0}
 .type.manual{background:#1a2a3a;color:#70a0c0}
 .type.general{background:#2a2a2a;color:#a0a0a0}
+.type.video{background:#0a2a3a;color:#40c0ff;border:1px solid #40c0ff}
 .post-item .msg{font-size:0.9em;line-height:1.4;white-space:pre-wrap}
 .post-item .eng{display:flex;gap:12px;font-size:0.8em;color:#888;margin-top:6px}
 .engagement-bar{display:flex;gap:16px;padding:12px 0}
@@ -125,6 +129,26 @@ input:checked+.slider:before{transform:translateX(20px);background:#1a1a2e}
 .chat-input-area button:hover{background:#00cc00}
 .chat-input-area button:disabled{background:#333;color:#666;cursor:not-allowed}
 .chat-typing{font-size:0.75em;color:#666;padding:4px 12px;font-style:italic}
+/* ASCII Art Panel */
+.ascii-card{background:#16213e;border-radius:12px;padding:20px;margin-bottom:16px;border:1px solid #0f3460}
+.ascii-card h3{color:#e94560;margin-bottom:12px;font-size:1.1em}
+.ascii-card h4{color:#888;margin:16px 0 8px;font-size:0.9em;text-transform:uppercase;letter-spacing:0.5px}
+.ascii-controls{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin-bottom:16px}
+.ascii-controls .form-group{margin-bottom:0;flex:1;min-width:120px}
+.ascii-controls .form-group label{font-size:0.7em}
+.ascii-controls .form-group input,.ascii-controls .form-group select{padding:8px;font-size:0.85em}
+.ascii-output{background:#0d0d15;border:1px solid #00ff00;border-radius:8px;padding:16px;overflow-x:auto;min-height:100px;max-height:400px;overflow-y:auto;margin-bottom:12px}
+.ascii-output pre{color:#00ff00;font-family:'Courier New',Courier,monospace;font-size:12px;line-height:1.3;white-space:pre;margin:0}
+.ascii-actions{display:flex;gap:8px;flex-wrap:wrap}
+.ascii-actions .btn{font-size:0.8em;padding:6px 14px}
+.ascii-checkbox-row{display:flex;align-items:center;gap:8px;margin-bottom:0;padding:4px 0}
+.ascii-checkbox-row label{font-size:0.75em;color:#aaa;text-transform:none;letter-spacing:0}
+.ascii-checkbox-row input{width:auto;margin:0}
+.ascii-tron-text{color:#00ff00}
+.ascii-preview-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.ascii-preview-card{background:#0d0d15;border:1px solid #0f3460;border-radius:8px;padding:12px;overflow-x:auto}
+.ascii-font-label{font-size:0.75em;color:#00ff00;margin-bottom:6px;font-weight:600;text-transform:uppercase;letter-spacing:1px}
+.ascii-art-preview{color:#00ff00;font-family:'Courier New',Courier,monospace;font-size:10px;line-height:1.2;white-space:pre;margin:0}
 @media(max-width:480px){.chat-panel{width:calc(100% - 20px);right:10px;bottom:75px;height:60vh}}
 </style>
 </head>
@@ -173,8 +197,10 @@ input:checked+.slider:before{transform:translateX(20px);background:#1a1a2e}
       </div>
       <div class="btn-group">
         <button class="btn btn-primary" onclick="quickConnect()">🔗 Connect & Get Pages</button>
+        <button class="btn btn-warning" onclick="reconnectAll()" id="reconnectAllBtn">🔄 Reconnect All Pages</button>
         <button class="btn btn-secondary" onclick="hideModal('addModal')">Cancel</button>
       </div>
+      <div id="reconnectAllResults" style="margin-top:12px;display:none"></div>
       <div id="quickResults" style="margin-top:12px;display:none">
         <p style="font-size:0.85em;color:#52b788;margin-bottom:8px">✅ Select a page to add:</p>
         <div id="quickPages"></div>
@@ -250,6 +276,7 @@ input:checked+.slider:before{transform:translateX(20px);background:#1a1a2e}
     
     <div class="tabs">
       <div class="tab active" onclick="switchPoolTab('client')">Client Posts</div>
+      <div class="tab" onclick="switchPoolTab('video')">🎞️ Video</div>
       <div class="tab" onclick="switchPoolTab('personality')">Personality Templates</div>
     </div>
 
@@ -288,6 +315,20 @@ input:checked+.slider:before{transform:translateX(20px);background:#1a1a2e}
         </div>
         <p class="safety-notice">⚠️ All content is checked against Facebook Community Standards before posting</p>
         <button class="btn btn-primary" onclick="addContentPool()">+ Add to Pool</button>
+      </div>
+    </div>
+
+    <div id="poolTabVideo" class="tab-content">
+      <p style="font-size:0.85em;color:#888;margin-bottom:12px">Videos generated from the client website. They'll be posted automatically during scheduled runs.</p>
+      <div id="videoPoolList"></div>
+      <div style="margin-top:12px;padding:16px;background:#1a1a2e;border:1px solid #0f3460;border-radius:8px">
+        <h4 style="color:#e94560;margin-bottom:8px">🎞️ Generate New Video</h4>
+        <p style="font-size:0.8em;color:#888;margin-bottom:12px">Scrapes the client website, creates a Hyperframes-style video, and adds it to the pool for auto-posting.</p>
+        <div class="btn-group">
+          <button class="btn btn-primary" onclick="generateVideoForPool()">🎞️ Generate Video</button>
+          <button class="btn btn-secondary" onclick="generateVideoForPool(true)">👁️ Preview (dry run)</button>
+        </div>
+        <p id="videoGenStatus" style="font-size:0.8em;color:#555;margin-top:8px"></p>
       </div>
     </div>
 
@@ -396,6 +437,50 @@ function quickConnect() {
   });
 }
 
+function reconnectAll() {
+  const token = document.getElementById('quickToken').value.trim();
+  if (!token) { alert('Please paste a user token first'); return; }
+
+  if (!confirm('This will refresh ALL existing client page tokens using the new user token. Continue?')) return;
+
+  const btn = document.getElementById('reconnectAllBtn');
+  btn.textContent = '⏳ Refreshing...';
+  btn.disabled = true;
+
+  fetch('/api/reconnect-all', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({token: token})
+  })
+  .then(r => r.json())
+  .then(data => {
+    btn.textContent = '🔄 Reconnect All Pages';
+    btn.disabled = false;
+
+    const results = document.getElementById('reconnectAllResults');
+    results.style.display = 'block';
+
+    if (data.error) {
+      results.innerHTML = '<p style="color:#e76f51">❌ Error: ' + escapeHtml(data.error) + '</p>';
+      return;
+    }
+
+    let html = '<p style="color:#52b788;margin-bottom:8px">✅ Done! Refreshed ' + data.updated.length + ' of ' + data.total_pages + ' pages.</p>';
+    if (data.updated.length > 0) {
+      html += '<p style="font-size:0.85em;color:#aaa">Updated: ' + data.updated.map(escapeHtml).join(', ') + '</p>';
+    }
+    if (data.missing.length > 0) {
+      html += '<p style="font-size:0.85em;color:#e76f51">⚠️ Not found in new token: ' + data.missing.map(escapeHtml).join(', ') + '</p>';
+    }
+    results.innerHTML = html;
+  })
+  .catch(err => {
+    btn.textContent = '🔄 Reconnect All Pages';
+    btn.disabled = false;
+    alert('Error: ' + err);
+  });
+}
+
 function addQuickPage(pageId, pageToken, name, category) {
   const data = {
     name: name,
@@ -406,7 +491,9 @@ function addQuickPage(pageId, pageToken, name, category) {
     post_settings: {
       posts_per_day: 3,
       morning_hour: 9, lunch_hour: 13, evening_hour: 19,
-      content_mix: { tech_tip: 40, engagement: 30, promo: 30 }
+      content_mix: { tech_tip: 40, engagement: 30, promo: 30 },
+      perspective: 'third_person',
+      has_shop: false,
     }
   };
   
@@ -555,7 +642,8 @@ function renderClientDetail() {
         <div class="eng-item"><div class="num">-</div><div class="label">Replies</div></div>
       </div>
       <div style="margin-top:10px;font-size:0.75em;color:#666">
-        🤖 AI Replies: <span style="color:${c.ai_replies_enabled ? '#00ff00' : '#666'}">${c.ai_replies_enabled ? `ON (limit: ${c.ai_daily_limit || 20}/day)` : 'OFF'}</span>
+        🤖 AI Replies: <span style="color:${c.ai_replies_enabled ? '#00ff00' : '#666'}">${c.ai_replies_enabled ? `ON (limit: ${c.ai_daily_limit || 20}/day)` : 'OFF'}</span><br>
+        🐦 Twitter: <span style="color:${c.twitter_crosspost ? '#00ff00' : '#666'}">${c.twitter_crosspost ? 'Cross-post ON' : c.twitter_enabled ? 'Enabled, no auto-crosspost' : 'OFF'}</span>
       </div>
     </div>
 
@@ -653,10 +741,71 @@ function renderClientDetail() {
         </div>
         <input type="text" id="setAiBaseUrl" value="${escapeHtml(c.ai_base_url || '')}" placeholder="https://openrouter.ai/api/v1/chat/completions" style="background:#1a1a2e;border:1px solid #0f3460;border-radius:6px;color:#e0e0e0;padding:6px 10px;font-size:0.85em;width:300px">
       </div>
+      <hr style="border-color:#0f3460;margin:12px 0">
+      <div class="section-subtitle">🐦 Twitter / X Cross-Posting</div>
+      <div class="ai-toggle-row">
+        <div class="ai-label">
+          <strong>🔁 Cross-post to Twitter</strong>
+          <span>Auto-post to X/Twitter when a Facebook post goes live (requires xurl auth)</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="setTwitterCrosspost" ${c.twitter_crosspost ? 'checked' : ''}>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="ai-toggle-row">
+        <div class="ai-label">
+          <strong>📱 Twitter Enabled</strong>
+          <span>Allow Twitter operations for this client</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="setTwitterEnabled" ${c.twitter_enabled ? 'checked' : ''}>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div>
+        <button class="btn btn-small btn-secondary" onclick="testTwitterAuth(${c.id})" id="btnTwitterTest">🔌 Test Twitter Auth</button>
+        <span id="twitterStatus" style="font-size:0.75em;margin-left:8px;color:#666"></span>
+      </div>
+      <hr style="border-color:#0f3460;margin:12px 0">
+      <div class="ai-toggle-row" id="perspectiveRow">
+        <div class="ai-label">
+          <strong>🗣️ Post Perspective</strong>
+          <span>Speak as "I/me/my" (sole trader) or "we/us/our" (business)</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="setPerspective" ${settings.perspective === 'first_person' ? 'checked' : ''} onchange="togglePerspectiveLabel()">
+          <span class="slider"></span>
+        </label>
+        <span id="perspectiveLabel" style="margin-left:8px;font-size:0.85em;color:#aaa">${settings.perspective === 'first_person' ? '👤 I/me/my' : '🏢 we/us/our'}</span>
+      </div>
+      <div class="ai-toggle-row" id="shopRow">
+      <div class="ai-label">
+        <strong>🛒 Has WooCommerce Shop</strong>
+        <span>Generate product posts from shop products</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="setHasShop" ${settings.has_shop === true ? 'checked' : ''} onchange="toggleShopLabel()">
+        <span class="slider"></span>
+      </label>
+      <span id="shopLabel" style="margin-left:8px;font-size:0.85em;color:#aaa">${settings.has_shop === true ? '🛒 On' : '📦 Off'}</span>
+      <button id="scrapeProductsBtn" onclick="scrapeProducts()" style="margin-left:12px;background:#0f3460;border:1px solid #00ffcc;border-radius:6px;color:#00ffcc;padding:4px 12px;font-size:0.8em;cursor:pointer;${settings.has_shop === true ? '' : 'display:none'}">🔄 Scrape Products</button>
+      </div>
+      <div class="ai-toggle-row">
+        <div class="ai-label">
+          <strong>🖼️ Logo</strong>
+          <span>Upload a custom logo (shows on posts)</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <input type="file" id="logoUpload_${c.id}" accept="image/png,image/jpeg,image/gif,image/webp" style="font-size:0.8em;color:#ccc;background:#1a1a2e;border:1px solid #555;border-radius:4px;padding:4px;max-width:180px">
+          <button onclick="uploadLogo(${c.id})" style="background:#0f3460;border:1px solid #00ffcc;border-radius:6px;color:#00ffcc;padding:4px 12px;font-size:0.8em;cursor:pointer">Upload</button>
+        </div>
+      </div>
       <div class="btn-group">
         <button class="btn btn-primary" onclick="saveClient()">💾 Save Changes</button>
         <button class="btn btn-secondary" onclick="showManualPostModal(${c.id})">📝 Write Post</button>
         <button class="btn btn-secondary" onclick="testPost(${c.id})">🎲 Auto Post</button>
+        <button class="btn btn-secondary" onclick="generateVideo(${c.id})">🎞️ Generate Video</button>
         <button class="btn btn-secondary" onclick="checkReplies(${c.id})">💬 Check Replies</button>
         <button class="btn ${c.paused ? 'btn-success' : 'btn-secondary'}" onclick="togglePause(${c.id})">${c.paused ? '▶ Resume' : '⏸ Pause'}</button>
         <button class="btn btn-danger" onclick="deleteClient(${c.id})">🗑 Delete</button>
@@ -678,7 +827,73 @@ function renderClientDetail() {
         <div style="color:#555;text-align:center;padding:20px">Loading...</div>
       </div>
     </div>
+
+    <!-- ASCII Art Banner Generator -->
+    <div class="ascii-card" id="asciiCard">
+      <h3>💻 Tron ASCII Art</h3>
+      <p style="font-size:0.85em;color:#888;margin-bottom:12px">Generate Tron/Matrix-style ASCII art banners for your brand.</p>
+      <div class="ascii-controls">
+        <div class="form-group">
+          <label>Text</label>
+          <input type="text" id="asciiText" value="PDH" placeholder="e.g. PDH" style="font-family:'Courier New',monospace">
+        </div>
+        <div class="form-group">
+          <label>Font</label>
+          <select id="asciiFont" style="font-family:'Courier New',monospace">
+            <option value="doom">doom</option>
+            <option value="slant">slant</option>
+          </select>
+        </div>
+        <div class="form-group" style="min-width:80px;flex:0.5">
+          <label>Width</label>
+          <input type="number" id="asciiWidth" value="80" min="40" max="200" style="width:70px">
+        </div>
+        <div class="form-group" style="min-width:80px;flex:0.5">
+          <label>Box</label>
+          <select id="asciiBox">
+            <option value="tron">Tron</option>
+            <option value="single">Single</option>
+            <option value="double">Double</option>
+            <option value="rounded">Rounded</option>
+            <option value="minimal">Minimal</option>
+            <option value="thick">Thick</option>
+          </select>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;padding-bottom:2px">
+          <div class="ascii-checkbox-row">
+            <input type="checkbox" id="asciiHeader" checked>
+            <label for="asciiHeader">Header</label>
+          </div>
+          <div class="ascii-checkbox-row">
+            <input type="checkbox" id="asciiFooter" checked>
+            <label for="asciiFooter">Footer</label>
+          </div>
+        </div>
+        <button class="btn btn-primary" onclick="generateAscii()" style="padding:8px 20px;margin-bottom:2px">⚡ Generate</button>
+      </div>
+      <div id="asciiFontPreview" style="display:none;margin-bottom:12px"></div>
+      <div class="ascii-output" id="asciiOutput">
+        <pre class="ascii-tron-text">╔═════════════════════╗
+║  __  __            ║
+║ |  \/  |           ║
+║ | \  / |  _ __   ║
+║ | |\/| | | '_ \  ║
+║ | |  | | | |_) | ║
+║ |_|  |_| | .__/  ║
+║          | |     ║
+║          |_|     ║
+╚═════════════════════╝</pre>
+      </div>
+      <div class="ascii-actions">
+        <button class="btn btn-secondary btn-small" onclick="copyAscii()">📋 Copy</button>
+        <button class="btn btn-secondary btn-small" onclick="previewAsciiFonts()">🎨 Preview Fonts</button>
+        <span style="font-size:0.75em;color:#555;margin-left:8px" id="asciiStatus">Ready</span>
+      </div>
+    </div>
   `;
+
+  // Load ASCII art fonts and populate dropdown
+  loadAsciiFonts(c.id);
 
   loadClientStats(c.id);
   loadClientPosts(c.id);
@@ -718,7 +933,12 @@ function switchPoolTab(tab) {
   document.querySelectorAll('#contentPoolModal .tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('#contentPoolModal .tab-content').forEach(t => t.classList.remove('active'));
   event.target.classList.add('active');
-  document.getElementById(tab === 'client' ? 'poolTabClient' : 'poolTabPersonality').classList.add('active');
+  const tabMap = {client: 'poolTabClient', video: 'poolTabVideo', personality: 'poolTabPersonality'};
+  const tabId = tabMap[tab] || 'poolTabClient';
+  document.getElementById(tabId).classList.add('active');
+  if (tab === 'video' && selectedClient) {
+    loadClientVideoPools(selectedClient.id);
+  }
 }
 
 function loadClientPools(clientId) {
@@ -740,6 +960,51 @@ function loadClientPools(clientId) {
       </div>
     `).join('');
   });
+}
+
+function loadClientVideoPools(clientId) {
+  fetch(`/api/clients/${clientId}/video-pools`).then(r => r.json()).then(data => {
+    const el = document.getElementById('videoPoolList');
+    if (!data.length) {
+      el.innerHTML = '<div style="color:#555;text-align:center;padding:16px;font-size:0.85em">No videos in pool. Generate one below.</div>';
+      return;
+    }
+    el.innerHTML = data.map(p => `
+      <div class="content-pool-item">
+        <div style="flex:1">
+          <div style="font-size:0.75em;color:#888;margin-bottom:4px">🎞️ ${escapeHtml(p.name)} <span class="type video">video</span></div>
+          <div class="pool-msg">${escapeHtml(p.message)}</div>
+          ${p.video_path ? `<div style="font-size:0.75em;color:#0f3460;margin-top:4px">📁 ${escapeHtml(p.video_path.split('/').pop())}</div>` : ''}
+        </div>
+        <div class="pool-actions">
+          <button class="btn btn-small btn-danger" onclick="deletePool(${p.id})">✕</button>
+        </div>
+      </div>
+    `).join('');
+  });
+}
+
+function generateVideoForPool(dryRun) {
+  if (!selectedClient) return;
+  const status = document.getElementById('videoGenStatus');
+  status.textContent = dryRun ? 'Generating preview video... (30-60 seconds)' : 'Generating video and adding to pool... (30-60 seconds)';
+  status.style.color = '#f0c040';
+  const endpoint = dryRun ? `/api/clients/${selectedClient.id}/generate-video?dry_run=1` : `/api/clients/${selectedClient.id}/generate-video-pool`;
+  fetch(endpoint, { method: 'POST' })
+    .then(r => r.json()).then(d => {
+      if (d.error) {
+        status.textContent = 'Error: ' + d.error;
+        status.style.color = '#e94560';
+        return;
+      }
+      status.textContent = dryRun ? `Preview ready: ${d.video_path.split('/').pop()}` : `Video added to pool! Pool ID: ${d.pool_id}`;
+      status.style.color = '#52b788';
+      loadClientVideoPools(selectedClient.id);
+    })
+    .catch(err => {
+      status.textContent = 'Request failed: ' + err;
+      status.style.color = '#e94560';
+    });
 }
 
 function loadPersonalityPools(personalityId) {
@@ -877,7 +1142,9 @@ function addClient() {
     post_settings: {
       posts_per_day: parseInt(document.getElementById('newPostsPerDay').value),
       morning_hour: 9, lunch_hour: 13, evening_hour: 19,
-      content_mix: { tech_tip: 40, engagement: 30, promo: 30 }
+      content_mix: { tech_tip: 40, engagement: 30, promo: 30 },
+      perspective: 'third_person',
+      has_shop: false,
     }
   };
   if (!data.name || !data.page_id || !data.page_token) { alert('Name, Page ID, and Token are required'); return; }
@@ -903,6 +1170,73 @@ function toggleAiLimitInput() {
   });
 }
 
+function togglePerspectiveLabel() {
+  const checkbox = document.getElementById('setPerspective');
+  const label = document.getElementById('perspectiveLabel');
+  if (checkbox.checked) {
+    label.innerHTML = '👤 I/me/my';
+  } else {
+    label.innerHTML = '🏢 we/us/our';
+  }
+}
+
+function toggleShopLabel() {
+  const checkbox = document.getElementById('setHasShop');
+  const label = document.getElementById('shopLabel');
+  const btn = document.getElementById('scrapeProductsBtn');
+  if (checkbox.checked) {
+    label.innerHTML = '🛒 On';
+    btn.style.display = '';
+  } else {
+    label.innerHTML = '📦 Off';
+    btn.style.display = 'none';
+  }
+  saveClient();
+}
+
+function scrapeProducts() {
+  const c = selectedClient;
+  if (!c) return;
+  const btn = document.getElementById('scrapeProductsBtn');
+  btn.disabled = true;
+  btn.innerHTML = '⏳ Scraping...';
+  fetch(`/api/clients/${c.id}/scrape-products`, { method: 'POST' })
+    .then(r => r.json())
+    .then(data => {
+      if (data.count > 0) {
+        alert(`✅ Scraped ${data.count} products!`);
+      } else {
+        alert(data.error || 'No products found');
+      }
+    })
+    .catch(e => alert('Error: ' + e.message))
+    .finally(() => {
+      btn.disabled = false;
+      btn.innerHTML = '🔄 Scrape Products';
+    });
+}
+
+function uploadLogo(clientId) {
+  const input = document.getElementById('logoUpload_' + clientId);
+  if (!input.files || !input.files[0]) {
+    alert('Please select an image file first');
+    return;
+  }
+  const formData = new FormData();
+  formData.append('logo', input.files[0]);
+  fetch(`/api/clients/${clientId}/logo`, { method: 'POST', body: formData })
+    .then(r => r.json())
+    .then(data => {
+      if (data.status === 'ok') {
+        alert('✅ Logo uploaded successfully!');
+        input.value = '';
+      } else {
+        alert('Error: ' + (data.error || 'Upload failed'));
+      }
+    })
+    .catch(e => alert('Error: ' + e.message));
+}
+
 function saveClient() {
   const data = {
     name: document.getElementById('setName').value.trim(),
@@ -916,6 +1250,10 @@ function saveClient() {
     ai_provider: document.getElementById('setAiProvider').value.trim(),
     ai_model: document.getElementById('setAiModel').value.trim(),
     ai_base_url: document.getElementById('setAiBaseUrl').value.trim(),
+    twitter_enabled: document.getElementById('setTwitterEnabled').checked ? 1 : 0,
+    twitter_crosspost: document.getElementById('setTwitterCrosspost').checked ? 1 : 0,
+    perspective: document.getElementById('setPerspective').checked ? 'first_person' : 'third_person',
+    has_shop: document.getElementById('setHasShop').checked,
   };
   // Only send API key if user actually changed it (not masked dots)
   const apiKeyField = document.getElementById('setAiApiKey');
@@ -942,6 +1280,50 @@ function testPost(id) {
       else alert('Error: ' + (d.error || 'Unknown'));
       loadClientPosts(id);
       updateHeaderStats();
+    });
+}
+
+function generateVideo(id) {
+  if (!confirm('Generate a video post from the client website? This will scrape the site, create a Hyperframes video, and post to Facebook.')) return;
+  alert('Video generation started — this takes 30-60 seconds. You will be notified when complete.');
+  fetch(`/api/clients/${id}/generate-video`, { method: 'POST' })
+    .then(r => r.json()).then(d => {
+      if (d.error) {
+        alert('Video generation failed: ' + d.error);
+        return;
+      }
+      let msg = 'Video generated!';
+      if (d.fb_video_id) msg += '\nPosted to Facebook: ' + d.fb_video_id;
+      if (d.video_path) msg += '\nFile: ' + d.video_path;
+      if (d.mode === 'dry_run') msg += '\n(Dry run — not posted)';
+      alert(msg);
+      loadClientPosts(id);
+      updateHeaderStats();
+    })
+    .catch(err => alert('Request failed: ' + err));
+}
+
+function testTwitterAuth(id) {
+  const statusEl = document.getElementById('twitterStatus');
+  statusEl.textContent = 'Checking...';
+  statusEl.style.color = '#666';
+  fetch(`/api/clients/${id}/twitter-status`)
+    .then(r => r.json())
+    .then(data => {
+      if (data.available) {
+        statusEl.textContent = '✅ Twitter auth OK';
+        statusEl.style.color = '#00ff00';
+        document.getElementById('btnTwitterTest').textContent = '🔌 Re-test';
+      } else {
+        statusEl.textContent = `❌ ${data.reason || 'Not available'}`;
+        statusEl.style.color = '#ff6666';
+      }
+      if (data.twitter_enabled) statusEl.textContent += ' | Enabled';
+      if (data.twitter_crosspost) statusEl.textContent += ' | Cross-post ON';
+    })
+    .catch(err => {
+      statusEl.textContent = '❌ Error: ' + err.message;
+      statusEl.style.color = '#ff6666';
     });
 }
 
@@ -1050,6 +1432,134 @@ function checkToken(id) {
       btn.disabled = false;
       statusEl.textContent = "Error: " + err;
       statusEl.style.color = "#e94560";
+    });
+}
+
+// ---- ASCII Art Functions ----
+
+let asciiFontsCache = [];
+
+function loadAsciiFonts(clientId) {
+  fetch('/api/ascii/fonts')
+    .then(r => r.json())
+    .then(data => {
+      asciiFontsCache = data.fonts || [];
+      const select = document.getElementById('asciiFont');
+      if (!select) return;
+      const currentVal = select.value;
+      // Keep tron fonts first, then rest
+      const tron = data.tron_fonts || [];
+      const others = data.fonts.filter(function(f) { return tron.indexOf(f) === -1; });
+      const all = tron.concat(others);
+      select.innerHTML = all.map(function(f) {
+        var label = f;
+        if (tron.indexOf(f) !== -1) label += ' ★';
+        return '<option value="' + f + '">' + label + '</option>';
+      }).join('');
+      if (all.indexOf(currentVal) !== -1) select.value = currentVal;
+      else if (all.indexOf('doom') !== -1) select.value = 'doom';
+    })
+    .catch(function(err) { console.log('Fonts load error:', err); });
+}
+
+function generateAscii() {
+  var text = document.getElementById('asciiText').value.trim();
+  if (!text) { text = 'PDH'; document.getElementById('asciiText').value = 'PDH'; }
+  var font = document.getElementById('asciiFont').value;
+  var width = parseInt(document.getElementById('asciiWidth').value) || 80;
+  var box = document.getElementById('asciiBox').value;
+  var header = document.getElementById('asciiHeader').checked;
+  var footer = document.getElementById('asciiFooter').checked;
+  var statusEl = document.getElementById('asciiStatus');
+  var output = document.getElementById('asciiOutput');
+
+  statusEl.textContent = 'Generating...';
+  statusEl.style.color = '#f0c040';
+
+  fetch('/api/ascii', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      text: text,
+      font: font,
+      width: width,
+      box_style: box,
+      header: header,
+      footer: footer
+    })
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (data.error) {
+      statusEl.textContent = 'Error: ' + data.error;
+      statusEl.style.color = '#e94560';
+      return;
+    }
+    // Show the raw ASCII art inside the output box
+    output.innerHTML = '<pre class="ascii-tron-text">' + escapeHtml(data.banner) + '</pre>';
+    statusEl.textContent = 'Done — ' + data.font + ' font, ' + data.lines + ' lines';
+    statusEl.style.color = '#52b788';
+  })
+  .catch(function(err) {
+    statusEl.textContent = 'Request failed';
+    statusEl.style.color = '#e94560';
+    console.log('ASCII gen error:', err);
+  });
+}
+
+function copyAscii() {
+  var pre = document.querySelector('#asciiOutput pre');
+  if (!pre) return;
+  var text = pre.textContent;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function() {
+      document.getElementById('asciiStatus').textContent = 'Copied!';
+      document.getElementById('asciiStatus').style.color = '#52b788';
+    }).catch(function() {
+      fallbackCopy(text);
+    });
+  } else {
+    fallbackCopy(text);
+  }
+}
+
+function fallbackCopy(text) {
+  var ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+    document.getElementById('asciiStatus').textContent = 'Copied!';
+    document.getElementById('asciiStatus').style.color = '#52b788';
+  } catch (e) {
+    document.getElementById('asciiStatus').textContent = 'Copy failed';
+    document.getElementById('asciiStatus').style.color = '#e94560';
+  }
+  document.body.removeChild(ta);
+}
+
+function previewAsciiFonts() {
+  var text = document.getElementById('asciiText').value.trim() || 'PDH';
+  var previewDiv = document.getElementById('asciiFontPreview');
+
+  if (previewDiv.style.display === 'block') {
+    previewDiv.style.display = 'none';
+    return;
+  }
+
+  previewDiv.innerHTML = '<p style="font-size:0.75em;color:#888;margin-bottom:8px">Loading font preview...</p>';
+  previewDiv.style.display = 'block';
+
+  fetch('/api/ascii/preview?text=' + encodeURIComponent(text))
+    .then(function(r) { return r.text(); })
+    .then(function(html) {
+      previewDiv.innerHTML = html;
+    })
+    .catch(function(err) {
+      previewDiv.innerHTML = '<p style="color:#e94560;font-size:0.8em">Preview error: ' + err + '</p>';
     });
 }
 </script>

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="background:#111;display:flex;justify-content:center;align-items:center;min-height:100vh;">
+<script src="p5.min.js"></script>
+<div id="sketch"></div>
+<script>
+function setup() {
+  let c = createCanvas(400, 400);
+  c.parent('sketch');
+}
+
+function draw() {
+  background(30);
+  fill(255, 0, 0);
+  noStroke();
+  ellipse(200, 200, 100, 100);
+  fill(255);
+  textSize(20);
+  textAlign(CENTER, CENTER);
+  text('p5.js works!', 200, 200);
+}
+</script>
+</body>
+</html>

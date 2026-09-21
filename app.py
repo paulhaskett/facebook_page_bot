@@ -18,9 +18,10 @@ from datetime import datetime
 from urllib.parse import urlparse
 from database import (
     get_clients, get_client, add_client, update_client,
-    delete_client, toggle_pause, log_post, get_posts, get_stats,
+    delete_client, toggle_pause, log_post, log_twitter_post, get_posts, get_stats,
     init_db, get_personalities, get_personality, suggest_personality,
-    get_content_pools, add_content_pool, delete_content_pool, get_recent_posts
+    get_content_pools, add_content_pool, delete_content_pool, get_recent_posts,
+    get_follower_history, get_recent_post_metrics, get_all_clients
 )
 from personality import check_content_safety
 
@@ -319,6 +320,47 @@ def api_exchange_token():
     return jsonify({"pages": pages})
 
 
+@app.route("/api/reconnect-all", methods=["POST"])
+def api_reconnect_all():
+    """Refresh page tokens for ALL active clients using a fresh user token.
+    Use this after adding a new client (which invalidates existing page tokens)."""
+    data = request.json
+    short_token = data.get("token", "").strip()
+    if not short_token:
+        return jsonify({"error": "No token provided"}), 400
+
+    pages, error = exchange_token(short_token)
+    if error:
+        return jsonify({"error": error}), 400
+
+    # Build a lookup: page_id -> page_token from the fresh user token
+    fresh_tokens = {}
+    for page in pages:
+        fresh_tokens[str(page["id"])] = page["access_token"]
+
+    # Update all active clients whose page_id matches
+    db = get_db()
+    clients = db.execute("SELECT id, name, page_id, active FROM clients WHERE active = 1").fetchall()
+    updated = []
+    missing = []
+    for client in clients:
+        page_id = str(client["page_id"])
+        if page_id in fresh_tokens:
+            db.execute("UPDATE clients SET page_token = ?, user_token = ? WHERE id = ?",
+                       (fresh_tokens[page_id], short_token, client["id"]))
+            updated.append(client["name"])
+        else:
+            missing.append(client["name"])
+    db.commit()
+    db.close()
+
+    return jsonify({
+        "updated": updated,
+        "missing": missing,
+        "total_pages": len(fresh_tokens)
+    })
+
+
 @app.route("/api/check-token", methods=["POST"])
 def api_check_token():
     """Check if a token is still valid."""
@@ -500,6 +542,22 @@ def api_post_now(client_id):
     return jsonify({"error": "Post failed — check client token and status"}), 400
 
 
+@app.route("/api/clients/<int:client_id>/generate-video", methods=["POST"])
+def api_generate_video(client_id):
+    """Generate a Hyperframes video from client website and post to FB."""
+    from video_gen import generate_video_for_client
+    dry_run = request.args.get("dry_run", "0") == "1"
+    video_path, video_id, err = generate_video_for_client(client_id, dry_run=dry_run)
+    if err:
+        return jsonify({"error": err, "video_path": video_path}), 400
+    result = {"status": "ok", "video_path": video_path}
+    if video_id:
+        result["fb_video_id"] = video_id
+    if dry_run:
+        result["mode"] = "dry_run"
+    return jsonify(result)
+
+
 @app.route("/api/clients/<int:client_id>/replies", methods=["POST"])
 def api_check_replies(client_id):
     count = client_do_check_replies(client_id)
@@ -521,6 +579,122 @@ def api_stats():
     for c in get_clients():
         result[str(c["id"])] = {**get_stats(c["id"]), "name": c["name"]}
     return jsonify(result)
+
+
+# ---- Analytics ----
+
+@app.route("/api/analytics")
+def api_analytics():
+    client_id = request.args.get("client_id", type=int)
+    clients = [c for c in get_all_clients() if not c["paused"]]
+    if client_id:
+        clients = [c for c in clients if c["id"] == client_id]
+
+    result = []
+    for c in clients:
+        followers = get_follower_history(c["id"], 30)
+        posts = get_recent_post_metrics(c["id"], 7)
+        result.append({
+            "id": c["id"],
+            "name": c["name"],
+            "followers": followers,
+            "recent_posts": [
+                {
+                    "post_id": p["post_id"],
+                    "message": (p["message"] or "")[:100],
+                    "likes": p.get("likes") or 0,
+                    "comments": p.get("comments_count") or 0,
+                    "shares": p.get("shares") or 0,
+                    "impressions": p.get("impressions") or 0,
+                }
+                for p in posts
+            ],
+        })
+    return jsonify(result)
+
+
+@app.route("/analytics")
+def analytics_page():
+    clients = get_all_clients()
+    cards = ""
+    colors = ["#00f0ff", "#ff6b6b", "#51cf66", "#ffd43b", "#cc5de8", "#20c997"]
+
+    for i, c in enumerate(clients):
+        if c["paused"]:
+            continue
+        hist = get_follower_history(c["id"], 14)
+        posts = get_recent_post_metrics(c["id"], 7)
+
+        color = colors[i % len(colors)]
+
+        # Build follower trend
+        trend = ""
+        if hist:
+            hist.reverse()
+            vals = [h["follower_count"] for h in hist]
+            min_v, max_v = min(vals), max(vals)
+            range_v = max_v - min_v or 1
+            for h in hist:
+                bar = "█" * int((h["follower_count"] - min_v + 1) / (range_v + 1) * 20) or "▏"
+                change = ""
+                if h != hist[0]:
+                    diff = h["follower_count"] - hist[hist.index(h) - 1]["follower_count"]
+                    if diff > 0:
+                        change = f" <span style='color:#51cf66'>▲+{diff}</span>"
+                    elif diff < 0:
+                        change = f" <span style='color:#ff6b6b'>▼{diff}</span>"
+                trend += f"<div style='font-family:monospace;white-space:nowrap'>{h['snapshot_date'][5:]} │ {bar} {h['follower_count']}{change}</div>"
+        else:
+            trend = "<em>No data yet — starts recording tomorrow at 8am</em>"
+
+        # Build recent posts
+        post_list = ""
+        if posts:
+            total = sum(p.get("likes") or 0 for p in posts)
+            total_c = sum(p.get("comments_count") or 0 for p in posts)
+            total_s = sum(p.get("shares") or 0 for p in posts)
+            post_list = f"<div style='margin-bottom:8px;padding:6px;background:#1a1a2e;border-radius:6px;font-size:13px'>📊 <b>{len(posts)}</b> post(s) — ❤️<b>{total}</b> 💬<b>{total_c}</b> 🔄<b>{total_s}</b></div>"
+            for p in posts[:5]:
+                msg = (p.get("message") or "")[:60]
+                post_list += f"<div style='font-size:13px;padding:2px 0'>· {msg}… <span style='color:#888'>❤️{p.get('likes') or 0} 💬{p.get('comments_count') or 0} 🔄{p.get('shares') or 0}</span></div>"
+        else:
+            post_list = "<em>No posts tracked yet</em>"
+
+        cards += f"""
+        <div style="background:{color}08;border:1px solid {color}44;border-radius:12px;padding:20px;margin-bottom:20px">
+            <h2 style="margin:0 0 16px 0;color:{color};font-size:18px">{c['name']}</h2>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+                <div>
+                    <div style="color:#aaa;font-size:12px;text-transform:uppercase;margin-bottom:6px">📈 Follower Trend</div>
+                    {trend}
+                </div>
+                <div>
+                    <div style="color:#aaa;font-size:12px;text-transform:uppercase;margin-bottom:6px">📝 Recent Posts</div>
+                    {post_list}
+                </div>
+            </div>
+        </div>"""
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>📊 Analytics — FB Dashboard</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+    * {{ box-sizing:border-box; margin:0; padding:0 }}
+    body {{ font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:#0f0f23; color:#ddd; padding:24px }}
+    h1 {{ color:#00f0ff; font-size:24px; margin-bottom:24px }}
+    a {{ color:#00f0ff }}
+</style>
+</head>
+<body>
+    <h1>📊 Analytics Dashboard</h1>
+    {cards}
+    <div style="text-align:center;color:#666;font-size:12px;margin-top:24px">
+        Data collected daily at 8am by cron · <a href="/">← Back to Dashboard</a>
+    </div>
+</body>
+</html>"""
+    return html
 
 
 # ---- Personality Routes ----
@@ -548,6 +722,188 @@ def api_set_personality(client_id):
         personality_id = int(personality_id)
     update_client(client_id, personality_id=personality_id)
     return jsonify({"status": "updated", "personality_id": personality_id})
+
+
+@app.route("/api/clients/<int:client_id>/scrape-products", methods=["POST"])
+def api_scrape_products(client_id):
+    """Scrape WooCommerce products for a client and populate content pool."""
+    client = get_client(client_id)
+    if not client:
+        return jsonify({"error": "Client not found"}), 404
+
+    website = client.get("website", "")
+    if not website:
+        return jsonify({"error": "No website configured"}), 400
+
+    from database import scrape_and_store_products, generate_product_content_pool
+    count, error = scrape_and_store_products(website, client_id, max_products=6)
+    if error:
+        return jsonify({"error": error, "count": 0})
+
+    pool_count = generate_product_content_pool(client_id, max_items=6)
+    return jsonify({
+        "count": count,
+        "pool_items": pool_count,
+        "status": "ok"
+    })
+
+
+# ---- Logo Upload ----
+
+LOGO_DIR = os.path.join(os.path.dirname(__file__), "static", "logos")
+ALLOWED_LOGO_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+@app.route("/api/clients/<int:client_id>/logo", methods=["POST"])
+def api_upload_logo(client_id):
+    client = get_client(client_id)
+    if not client:
+        return jsonify({"error": "Client not found"}), 404
+
+    if "logo" not in request.files:
+        return jsonify({"error": "No file uploaded"}), 400
+
+    file = request.files["logo"]
+    if not file.filename:
+        return jsonify({"error": "Empty filename"}), 400
+
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in ALLOWED_LOGO_EXT:
+        return jsonify({"error": f"Invalid file type: {ext}. Allowed: {', '.join(ALLOWED_LOGO_EXT)}"}), 400
+
+    slug = client["name"].lower().replace(" ", "_")
+    save_path = os.path.join(LOGO_DIR, f"{slug}.png")
+    os.makedirs(LOGO_DIR, exist_ok=True)
+
+    # Convert to PNG and save
+    from PIL import Image
+    img = Image.open(file)
+    img = img.convert("RGBA")
+    # Resize to a reasonable max size (keep aspect ratio)
+    max_dim = 400
+    if img.width > max_dim or img.height > max_dim:
+        ratio = min(max_dim / img.width, max_dim / img.height)
+        new_size = (int(img.width * ratio), int(img.height * ratio))
+        img = img.resize(new_size, Image.LANCZOS)
+    img.save(save_path, "PNG")
+
+    # Save custom_logo flag in brand_style
+    bs = client.get("brand_style", {}) or {}
+    if isinstance(bs, str):
+        bs = json.loads(bs)
+    bs["custom_logo"] = True
+    update_client(client_id, brand_style=bs)
+
+    return jsonify({
+        "status": "ok",
+        "path": f"/static/logos/{slug}.png"
+    })
+
+
+# ---- ASCII Art Routes ----
+
+
+@app.route("/api/ascii/fonts", methods=["GET"])
+def api_ascii_fonts():
+    """List available ASCII art fonts, with Tron-recommended ones flagged."""
+    from ascii_gen import list_fonts, TRON_FONTS
+    all_fonts = list_fonts()
+    return jsonify({
+        "fonts": all_fonts,
+        "tron_fonts": [f for f in TRON_FONTS if f in all_fonts],
+        "count": len(all_fonts),
+    })
+
+
+@app.route("/api/ascii", methods=["GET", "POST"])
+def api_ascii():
+    """Generate ASCII art from text. Accepts GET or POST.
+
+    GET params: text, font=doom, width=80, box_style=tron, header=0, footer=0
+    POST JSON: same fields in body
+
+    Returns:
+        {
+            "raw": "ASCII art without box",
+            "boxed": "ASCII art in decorative box",
+            "banner": "Full banner with optional header/footer",
+            "font": "font used",
+            "lines": N,
+            "content_width": N,
+            "html": "<pre>ready HTML snippet",
+        }
+    """
+    if request.method == "POST":
+        data = request.json or {}
+        text = data.get("text", "")
+        font = data.get("font", "doom")
+        width = int(data.get("width", 80))
+        box_style = data.get("box_style", "tron")
+        header = data.get("header", False)
+        footer = data.get("footer", False)
+    else:
+        text = request.args.get("text", "")
+        font = request.args.get("font", "doom")
+        width = int(request.args.get("width", 80))
+        box_style = request.args.get("box_style", "tron")
+        header = request.args.get("header", "0") in ("1", "true", "yes")
+        footer = request.args.get("footer", "0") in ("1", "true", "yes")
+
+    if not text or not text.strip():
+        return jsonify({"error": "No text provided"}), 400
+
+    # Sanitise inputs
+    try:
+        text = sanitise_text(text, "text")[:200]
+        font = sanitise_text(font, "font")[:50]
+    except SecurityError as e:
+        return jsonify({"error": str(e)}), 400
+
+    from ascii_gen import generate_tron_banner, render_ascii_art_for_html
+
+    # Validate font exists, fallback to slant
+    from ascii_gen import list_fonts
+    all_fonts = list_fonts()
+    if font not in all_fonts:
+        font = "slant"
+
+    result = generate_tron_banner(
+        text, font=font, width=width,
+        box_style=box_style,
+        include_header=header, include_footer=footer
+    )
+
+    html_snippet, _ = render_ascii_art_for_html(
+        text, font=font, box_style=box_style
+    )
+    result["html"] = html_snippet
+    result["input_text"] = text
+
+    return jsonify(result)
+
+
+@app.route("/api/ascii/preview", methods=["GET"])
+def api_ascii_preview():
+    """Quick preview of all Tron fonts with sample text. Returns HTML."""
+    from ascii_gen import list_fonts, TRON_FONTS, render_text, wrap_in_box
+    text = request.args.get("text", "PDH")
+    try:
+        text = sanitise_text(text, "text")[:50]
+    except SecurityError:
+        text = "PDH"
+
+    all_fonts = list_fonts()
+    available_tron = [f for f in TRON_FONTS if f in all_fonts]
+
+    parts = ['<div class="ascii-preview-grid">']
+    for font in available_tron[:6]:  # Show top 6
+        raw = render_text(text, font=font, width=60)
+        boxed = wrap_in_box(raw, style="tron")
+        parts.append(f'<div class="ascii-preview-card">')
+        parts.append(f'<div class="ascii-font-label">{font}</div>')
+        parts.append(f'<pre class="ascii-art-preview">{boxed}</pre>')
+        parts.append(f'</div>')
+    parts.append('</div>')
+    return Response("\n".join(parts), mimetype="text/html")
 
 
 # ---- Content Pool Routes ----
@@ -591,6 +947,25 @@ def api_add_content_pool():
 def api_delete_content_pool(pool_id):
     delete_content_pool(pool_id)
     return jsonify({"status": "deleted"})
+
+
+# ---- Video Pool Routes ----
+
+@app.route("/api/clients/<int:client_id>/video-pools", methods=["GET"])
+def api_get_video_pools(client_id):
+    """Get all video content pool items for a client."""
+    from database import get_video_pools
+    return jsonify(get_video_pools(client_id))
+
+
+@app.route("/api/clients/<int:client_id>/generate-video-pool", methods=["POST"])
+def api_generate_video_pool(client_id):
+    """Generate a video and add it to the client's content pool (does not post)."""
+    from database import generate_video_for_pool
+    pool_id, video_path, err = generate_video_for_pool(client_id, dry_run=True)
+    if err:
+        return jsonify({"error": err, "pool_id": pool_id, "video_path": video_path}), 400
+    return jsonify({"status": "created", "pool_id": pool_id, "video_path": video_path})
 
 
 # ---- Manual Post with Safety Check ----
@@ -724,7 +1099,7 @@ If asked to post something, use the /api/clients/{{id}}/post-manual endpoint via
 def _call_agent_api(system_context, user_message):
     """Generate a helpful response based on client context and user message."""
     import sys
-    sys.path.insert(0, "/opt/data/fb-dashboard")
+    sys.path.insert(0, "/projects/fb-page-manager")
     from personality import check_content_safety
 
     msg_lower = user_message.lower()
@@ -796,6 +1171,116 @@ def _call_agent_api(system_context, user_message):
     return ("I am here to help with your Facebook page management. You can ask me to:\n"
             "\n  Write a post (tip, promo, engagement, etc)\n  Explain how images work\n  Help with client setup\n  Suggest content ideas\n\n"
             "\nWhat would you like to do?")
+
+
+# ---- Twitter/X Integration ----
+
+
+XURL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "xurl")
+
+
+def _twitter_status():
+    """Check if xurl CLI is installed and has an authenticated app."""
+    if not os.path.exists(XURL_PATH):
+        return {"available": False, "reason": "xurl CLI not found"}
+    try:
+        r = subprocess.run([XURL_PATH, "auth", "status"], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and "No apps registered" not in r.stdout:
+            return {"available": True, "status": r.stdout.strip()}
+        else:
+            return {"available": False, "reason": r.stdout.strip() or "Not authenticated"}
+    except Exception as e:
+        return {"available": False, "reason": str(e)}
+
+
+def _post_to_twitter(text, media_path=None):
+    """Post text (and optional media) to Twitter/X via xurl CLI.
+    Returns (success, post_id_or_error)."""
+    if not os.path.exists(XURL_PATH):
+        return False, "xurl CLI not installed — run: /projects/fb-page-manager/xurl auth apps add ..."
+
+    try:
+        if media_path and os.path.exists(media_path):
+            # Upload media first
+            r_media = subprocess.run(
+                [XURL_PATH, "media", "upload", media_path],
+                capture_output=True, text=True, timeout=30
+            )
+            if r_media.returncode != 0:
+                # Fall back to text-only
+                pass
+
+        # Post the text
+        r = subprocess.run(
+            [XURL_PATH, "post", text],
+            capture_output=True, text=True, timeout=30
+        )
+        if r.returncode == 0:
+            output = r.stdout.strip()
+            # xurl typically returns the post ID on success
+            return True, output or "posted"
+        else:
+            err = r.stderr.strip() or r.stdout.strip() or "Unknown error"
+            return False, err
+    except subprocess.TimeoutExpired:
+        return False, "xurl timed out (30s)"
+    except Exception as e:
+        return False, str(e)
+
+
+@ app.route("/api/twitter/status", methods=["GET"])
+def api_twitter_status():
+    """Check if Twitter/X posting is available (xurl installed + auth'd)."""
+    return jsonify(_twitter_status())
+
+
+@ app.route("/api/clients/<int:client_id>/twitter-status", methods=["GET"])
+def api_client_twitter_status(client_id):
+    """Check Twitter status for a specific client."""
+    client = get_client(client_id)
+    if not client:
+        return jsonify({"error": "Client not found"}), 404
+
+    twitter_status = _twitter_status()
+    return jsonify({
+        **twitter_status,
+        "client_id": client_id,
+        "twitter_enabled": bool(client.get("twitter_enabled", 0)),
+        "twitter_crosspost": bool(client.get("twitter_crosspost", 0)),
+    })
+
+
+@ app.route("/api/clients/<int:client_id>/twitter-post", methods=["POST"])
+def api_twitter_post(client_id):
+    """Post a message to Twitter/X for this client."""
+    client = get_client(client_id)
+    if not client:
+        return jsonify({"error": "Client not found"}), 404
+
+    data = request.json or {}
+    message = data.get("message", "").strip()
+    if not message:
+        return jsonify({"error": "No message provided"}), 400
+
+    # Check Twitter availability
+    status = _twitter_status()
+    if not status.get("available"):
+        return jsonify({
+            "error": "Twitter/X not available",
+            "reason": status.get("reason", "xurl not configured"),
+            "setup_help": "1. Create app at https://developer.x.com\n"
+                          "2. /projects/fb-page-manager/xurl auth apps add my-app --client-id YOUR_ID --client-secret YOUR_SECRET\n"
+                          "3. /projects/fb-page-manager/xurl auth oauth2 --app my-app"
+        }), 400
+
+    success, result = _post_to_twitter(message)
+    if success:
+        log_twitter_post(client_id, result, message)
+        return jsonify({"status": "posted", "tweet_id": result})
+    else:
+        return jsonify({"error": "Twitter post failed", "detail": result}), 400
+
+
 def api_cron_list():
     result = subprocess.run(["hermes", "cron", "list", "--json"], capture_output=True, text=True)
     try:
@@ -806,7 +1291,7 @@ def api_cron_list():
 
 def setup_client_crons(client_id, name):
     """Create cron jobs for a new client"""
-    script = "/opt/data/fb-dashboard/run_client.py"
+    script = "/projects/fb-page-manager/run_client.py"
     for hour, label in [(9, "morning"), (13, "lunch"), (19, "evening")]:
         subprocess.run([
             "python3", "-c",
@@ -816,7 +1301,7 @@ result = subprocess.run(
     ["hermes", "cron", "create",
      "--name", "FB {name} {label}",
      "--schedule", "0 {hour} * * *",
-     "--prompt", f"Post to Facebook client {client_id} ({name}). Run: python3 /opt/data/fb-dashboard/run_client.py {client_id} post. Report what was posted.",
+     "--prompt", f"Post to Facebook client {client_id} ({name}). Run: python3 /projects/fb-page-manager/run_client.py {client_id} post. Report what was posted.",
      "--delivery", "local"],
     capture_output=True, text=True
 )

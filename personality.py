@@ -21,14 +21,16 @@ from datetime import datetime
 # ============================================================
 
 FB_PROHIBITED_PATTERNS = [
-    # Hate speech / discrimination
+    # Hate speech / discrimination — common slurs
     r'\b(nigger|nigga|faggot|retard|chink|wetback|gook|kike|spic)\b',
+    # Generic dehumanising language
+    r'\b(those people|these people)\b.*\b(all the same|all just|always|never|terrible|scum|trash|animals)\b',
     # Sexual content
     r'\b(sex\s*porn|xxx\s*video|onlyfans\s*free|nude\s*pic|dick\s*pic)\b',
     # Violence / threats
     r'\b(kill\s*(yourself|him|her|them)|shoot\s*up|bomb\s*making)\b',
     # Scams / misleading
-    r'\b(make\s*\$\d+k\s*(daily|weekly|from\s*home)|get\s*rich\s*quick|guaranteed\s*returns|double\s*your\s*money)\b',
+    r'\b(make\s*\$?\d+k?\s*(daily|weekly|from\s*home)|get\s*rich\s*quick|guaranteed\s*returns|double\s*your\s*money)\b',
     # Drugs
     r'\b(buy\s*(cocaine|heroin|weed|marijuana|pills)|drug\s*dealer)\b',
     # Dangerous misinformation
@@ -88,25 +90,78 @@ def check_content_safety(message):
     # ============================================================
     # FALSE ADVERTISING / MISLEADING CLAIMS FILTER
     # Blocks fabricated testimonials, fake statistics, and
-    # unverifiable claims that could violate advertising standards
+    # unverifiable claims that could violate advertising standards.
+    # This is GLOBAL — applies to ALL clients and ALL personalities.
     # ============================================================
 
-    # Fabricated client stories / testimonials
-    fake_story_patterns = [
-        r'\b(we\s+just\s+(finished|completed|redesigned|built|made))\b.*\b(their|went up|increased|doubled|tripled)\b.*\d+%',
-        r'\b(one of our clients)\b.*\b(saw|got|achieved|increased)\b.*\d+%',
-        r'\b(a local)\b.*\b(business|company|shop|bakery|restaurant|cafe)\b.*\b(saw|went up|increased|doubled|came to us)\b',
-        r'\b(our client)\b.*\b(now gets?\b.*\d+.*(customers|orders|sales|leads)\b)',
-        r'\b(they came to us)\b.*\b(now\b.*\b(making|earning|getting)\b.*\d+)',
-        r'\b(came to us)\b.*\b(now\b.*\b(making|earning|getting|getting)\b.*\d+)',
-        r'\b(before and after)\b.*\d+%',
-        r'\b(results?)\b.*\b(guaranteed|promise|assured|or your money back)\b',
+    # ANY anecdote framed as a real client story is blocked.
+    # Real testimonials should be sourced from actual verified
+    # reviews, not invented by the content system.
+    fabricated_story_patterns = [
+        # "We had a client who'd paid / who'd been / who told us..."
+        r"\b(we had a client)\b.*\b(who\s+[`'´\u2018\u2019]?d|who\s+[`'´\u2018\u2019]?s|who told|who called|who reached)\b",
+        # "Got a message from a client / had a message from a client..."
+        r'\b(got|had)\s+a\s+message\s+from\s+a\s+client\b',
+        # "We took on a client / took on a new client..."
+        r'\b(took on\s+a\s+(new\s+)?client)\b',
+        # "They came to us with / they were struggling with..."
+        r'\b(they|came to us)\b.*\b(struggling|frustrated|having trouble|fed up|overwhelmed)\b',
+        # "We sorted them out / we fixed it / we moved them..."
+        r'\b(we\s+(sorted|fixed|moved|rebuilt|redesigned|built|set up|migrated))\s+(them|it|their)\b',
+        # "After we... they saw / they got / they noticed..."
+        r'\b(after\s+we)\b.*\b(they\s+(saw|got|noticed|had|received|started getting))',
+        # Timeframes with outcomes: "Within 3 months...", "after 2 weeks..." (digits)
+        r'\b(within\s+\d+\s+(months?|weeks?|days?))\b.*\b(they\s+(had|saw|got|noticed|increased))',
+        # Timeframes with outcomes: "Within three months..." (spelled out)
+        r'\b(within\s+(three|four|five|six|seven|eight|nine|ten)\s+(months?|weeks?|days?))\b.*\b(they\s+(had|saw|got|noticed))',
+        # "Had a client come to us / a client came to us / we had a client who..."
+        r'\b(had a client|a client|one of our clients|we had a client)\b.*\b(came to us|come to us|contacted us|reached out|got in touch|approached us)\b',
+        # "Last month / last week / a few months ago we had / took on / helped..."
+        r'\b(last\s+(month|week|year)|a\s+few\s+months?\s+ago)\b.*\b(we\s+(had|took on|helped|worked with))',
+        # "They had been / they'd been running / paying / struggling..."
+        r"\b(they\s+[`'´\u2018\u2019]?d\s+been|they\s+had\s+been)\b.*\b(running|paying|struggling|using|on\s+the\s+same|meaning\s+to\s+question)",
+        # "We've been / we have been working with / helping..."
+        r"\b(we\s+[`'´\u2018\u2019]?ve\s+been|we\s+have\s+been)\b.*\b(working with|helping|supporting|building\s+for)\b",
+        # "They rang us / they messaged us / they told us..."
+        r'\b(they\s+(rang|messaged|emailed|called|wrote to|told))\s+us\b.*\b(saying|that|how)',
+        # "For a small business website" type specific quotes
+        r'\b(we\s+gave\s+them\s+a\s+quote|we\s+quoted\s+them|they\s+were\s+quoted)\b',
+        # "Their site went from X to Y" performance claims
+        r'\b(their\s+(site|website)\s+(went|went up|dropped|jumped|increased|decreased))\s+from\b',
+        # Star ratings or review scores from unnamed sources
+        r'\b(\d+\s+stars?\s+out\s+of\s+\d+)\b.*\b(client|customer|review)',
+        # Generic "we once took on" / "we once worked with" stories
+        r'\b(we\s+once)\b.*\b(took on|worked with|had|helped|built for)\b',
+        # "for a client's" possessive — "wrapped up X for a client's forms/store/etc"
+        # Always fabricated from blog articles. Match U+2019 and ASCII apostrophe.
+        r"\b(for\s+a\s+client[`'´\u2018\u2019]s)\b",
+        # "I've found that [X]" — fabricated personal discovery claim
+        r"\b(i[`'´\u2018\u2019]?ve\s+found\s+that)\b",
+        # "I've just [past tense verb]" — fabricated recent personal action
+        r"\b(i[`'´\u2018\u2019]?ve\s+just)\b.*\b(built|wrapped|set up|created|finished|completed|deployed|migrated|launched|upgraded|installed|configured|implemented|integrated|rolled|put together)\b",
+        # "One thing I always tell my clients" — fabricated authority claim
+        r"\b(one\s+thing\s+i\s+always\s+tell\s+my\s+clients)\b",
+        # "As a [role], I've [seen/found/noticed]" — fabricated authority (single—word role)
+        r"\b(as\s+a\s+[\w" + '\u2019' + r"’]+\s*,\s*i[`'´\u2018\u2019]?ve\s+(seen|found|noticed|learned|discovered))\b",
+        # "As a [multi-word role], I've" alt form
+        r"\b(as\s+a\s+[\w" + '\u2019' + r"’]+(?:\s+[\w" + '\u2019' + r"’]+)*\s*,\s*i[`'´\u2018\u2019]?ve\s+(seen|found|noticed|learned|discovered))\b",
+        # "I recommend [specific tool/plugin]" — fabricated recommendation from blog
+        r"\b(i\s+recommend)\s+(using|checking|trying|installing|upgrading|switching|adding|buying|getting)\b",
+        # "I'd recommend [action]" — fabricated recommendation
+        r"\b(i[`'´\u2018\u2019]?d\s+recommend)\s+(using|checking|trying|installing|upgrading|switching|adding|buying|getting)\b",
+        # "I always tell my clients" — implied fabricated client interaction
+        r"\b(i\s+always\s+tell\s+my\s+clients)\b",
+        # Fabricated personal purchases — "I bought X", "Just splashed out on Y"
+        r'\b(just\s+splashed\s+out\s+on)\b',  # "Just splashed out on the Govee..."
+        r"\b(just\s+(bought|purchased|ordered|picked\s+up|snagged|grabbed))\s+(the|a|an)\b",  # "Just bought the new..."
+        r"\b(i|we)\s+(splashed out|splashed out on|treated myself|treated ourselves)\b",  # "I splashed out on..."
+        r"\b(i|we)\s+(bought|purchased|ordered|picked up|invested in)\s+(a|the|an|this)\b",  # "I bought the new gadget"
     ]
-    for pattern in fake_story_patterns:
+    for pattern in fabricated_story_patterns:
         if re.search(pattern, message, re.IGNORECASE):
-            return False, "Potential false advertising — fabricated client story/testimonial"
+            return False, "Global safety filter — fabricated client anecdote (story type content must not invent fictional client experiences)"
 
-    # Unverifiable specific statistics
+    # Unverifiable specific statistics (global)
     fake_stat_patterns = [
         r'\b(\d+%\s+of\s+(all|every|most))\b.*\b(fail|lose|waste|are)\b',
         r'\b(\d+%\s+(increase|improvement|boost|growth))\b.*\b(guaranteed|promise|we promise)\b',
@@ -117,9 +172,9 @@ def check_content_safety(message):
     ]
     for pattern in fake_stat_patterns:
         if re.search(pattern, message, re.IGNORECASE):
-            return False, "Potential false advertising — unverifiable statistic"
+            return False, "Global safety filter — unverifiable statistic"
 
-    # Absolute guarantees
+    # Absolute guarantees (global)
     guarantee_patterns = [
         r'\b(guaranteed\s+to\s+(make|earn|double|triple|increase))',
         r'\b(100%\s+(guaranteed|proven|effective|success))',
@@ -132,9 +187,9 @@ def check_content_safety(message):
     ]
     for pattern in guarantee_patterns:
         if re.search(pattern, message, re.IGNORECASE):
-            return False, "Potential false advertising — absolute guarantee or unsubstantiated claim"
+            return False, "Global safety filter — absolute guarantee or unsubstantiated claim"
 
-    # Fake urgency / pressure
+    # Fake urgency / pressure (global)
     fake_urgency = [
         r'\b(only\s+\d+\s+(spots?|places?|left))\b.*\b(today|now|hurry)\b',
         r'\b(this\s+offer\s+(expires?|ends?))\b.*\b(in\s+\d+\s+(minutes?|hours?))',
@@ -143,7 +198,7 @@ def check_content_safety(message):
     ]
     for pattern in fake_urgency:
         if re.search(pattern, message, re.IGNORECASE):
-            return False, "Potential false advertising — fake urgency or pressure tactics"
+            return False, "Global safety filter — fake urgency or pressure tactics"
 
     return True, "OK"
 
@@ -180,12 +235,12 @@ PERSONALITY_CONTENT = {
             {'message': 'We asked our clients what their biggest business challenge is. The answer was almost always the same.\n\nNot enough customers.\n\nNot not enough money. Not not enough time. Not enough customers.\n\nIf that sounds familiar, your online presence is probably the reason why.', 'type': 'engagement'},
             {'message': 'Quick poll: what is the main way new customers find you?\n\nA) Google search\nB) Social media\nC) Word of mouth\nD) They do not — that is the problem\n\nDrop your answer below.', 'type': 'engagement'},],
         "story": [
-            {"message": "Had a client come to us last month who'd been running their website on the same hosting for about 7 years.\n\nThey'd never thought to question it. It was working, sort of.\n\nWe moved them to better hosting, sorted out a few things that had been broken for ages, and their site went from taking 8 seconds to load to under 2.\n\nThey rang us last week saying they'd already noticed more enquiries coming through.\n\nSometimes the fix is simpler than you think.", "type": "story"},
-            {"message": "We had an interesting conversation with a potential client last week.\n\nThey'd been quoted £15,000 for a new website by another agency. Fifteen thousand pounds.\n\nFor a small business website.\n\nWe built them something better for a fraction of that. They went live last month and have already had more enquiries than the previous two years combined.\n\nYou don't need to spend a fortune. You just need someone who knows what they're doing.", "type": "story"},
-            {"message": "A few months ago we took on a client whose website had been 'under construction' for over a year.\n\nThe previous developer had taken the deposit and gone quiet. Classic.\n\nWe rebuilt the whole thing in two weeks. Clean, fast, mobile-friendly, and actually bringing in enquiries.\n\nIf you've been burned by a web developer before, we get it. Drop us a message — we'll show you exactly what we're doing and keep you updated every step of the way.", "type": "story"},
-        
-            {'message': 'Client came to us frustrated. They had been in business for 10 years and were still relying on word of mouth.\n\nWe said: word of mouth is great. But you cannot control it. You cannot scale it. And you cannot depend on it.\n\nWe got their online presence sorted. Within three months, they had a waiting list.\n\nTen years of hard work. Three months of proper marketing.\n\nDo not leave it to chance.', 'type': 'story'},
-            {'message': "We once took on a client whose previous web developer had disappeared mid-project.\n\nThe site was half-built. The domain was registered in the developer's name. The client had no access to anything.\n\nWe sorted the whole thing out — got the domain transferred, finished the build, and made sure the client had full control.\n\nThey have been with us ever since.\n\nIf you have been burned before, we understand. Drop us a message.", 'type': 'story'},],
+            {"message": "Here is something worth thinking about.\n\nPlenty of businesses have been running on the same hosting for years without questioning it. And in a lot of cases, it is working. Sort of.\n\nBut 'sort of working' online means people are quietly bouncing off your site before they ever get in touch. Most of them will not tell you they tried and failed. They just go elsewhere.\n\nIf you have not looked at your hosting in a while, it might be worth a quick review. Sometimes the fix is simpler than you think.", "type": "story"},
+            {"message": "Something we come across regularly: businesses being quotedway more than they need to for a new website.\n\nNot by everyone, obviously. But there are agencies out there charging £10k, £15k, sometimes more for work that could be done properly for a fraction of that.\n\nYou do not need to spend a fortune. You just need someone who knows what they are doing and charges fairly.\n\nAlways get a second quote. Always ask exactly what you are getting for the price. And do not be afraid to walk away if it does not feel right.", "type": "story"},
+            {"message": "If you have ever hired a web developer and then been left with half a finished site and no way to access anything... you are not alone.\n\nIt happens more than it should. Deposits paid, work started, then radio silence. No access to the domain, no access to the hosting, nothing.\n\nIf that has happened to you, get in touch. We can help sort out the mess and make sure you end up with full control of your own website.\n\nYou should always have access to your own domain and hosting. Full stop.", "type": "story"},
+
+            {'message': 'Word of mouth is powerful. Most successful businesses will tell you it was their primary source of new customers for years.\n\nBut here is the thing: you cannot control it, you cannot scale it, and you cannot depend on it entirely.\n\nA strong online presence captures the demand that word of mouth creates — and catches the people that word of mouth never reaches.\n\nThe best strategy? Both working together.', 'type': 'story'},
+            {'message': "If your previous web developer disappeared and left you with no access to your own site or domain, you are not alone.\\n\\nIt happens more often than it should. And it is a horrible position to be in.\\n\\nIf that is you, get in touch. We can help recover access, finish the build, and make sure the whole thing is properly yours this time.\\n\\nYou should always own your domain and have full access to your hosting.", 'type': 'story'}],
         "promo": [
             {"message": "If you're a small business and your website isn't bringing in enquiries, it's probably not doing its job.\n\nWe work with UK businesses to get their websites actually working for them — not just looking nice, but genuinely bringing in customers.\n\nNo big agency prices. No jargon. Just a website that does what it's supposed to.\n\nDrop us a message if you want an honest opinion on what you've got.", "type": "promo"},
             {"message": "Noticed your website isn't showing up on Google?\n\nYou're not alone. Most small business websites have basic SEO issues that are easy to fix but make a huge difference.\n\nWe offer a free website review — no obligation, no hard sell. Just an honest assessment of what's working and what isn't.\n\nDrop us a message to book yours.", "type": "promo"},
@@ -200,14 +255,17 @@ PERSONALITY_CONTENT = {
         
             {'message': "Myth: 'SEO is too complicated for small businesses.'\n\nReality: The basics are not complicated at all. A proper title tag, a good meta description, fast loading times, and content that actually helps people.\n\nYou do not need to be an expert. You just need to cover the fundamentals.", 'type': 'myth'},
             {'message': "Myth: 'Social media replaces the need for a website.'\n\nReality: Your social media should drive people to your website. That is where the real business happens.\n\nA Facebook page is not a website. It is a billboard. Your website is your shop.", 'type': 'myth'},],
+        "video": [
+            {"message": "Check out our latest video — see what we can do for your business.", "type": "video", "video_path": ""},
+        ],
     },
     # 2: Friendly & Casual
     2: {
         "story": [
-            {"message": "Right, quick story.\n\nWe took on a new client last week. Nice people, been running their business for about 6 years.\n\nThey told us: 'We've got a website but I don't think anyone ever sees it.'\n\nSo we had a look. It was actually alright looking — clean design, nice photos. But it was taking about 9 seconds to load on mobile. And their contact details were buried on a page that Google wasn't even indexing.\n\nWe sorted the hosting, moved their phone number and a contact form right to the front page, and made sure Google could actually find them.\n\nTwo weeks later they'd already had three new enquiries through the website.\n\nSix years in business and their website had never brought them a single customer.\n\nIf you're not sure whether your website's actually working for you, drop us a message. We'll have a proper look and tell you honestly what's going on.", "type": "story"},
-            {"message": "Had a really good conversation with a client yesterday.\n\nThey'd been meaning to sort their website out for about two years. Two years of it slowly getting more outdated while they were too busy running the business to think about it.\n\nWe get it. You're focused on doing the work, not on whether your website looks right.\n\nBut here's the thing — your customers aren't as busy as you. They're the ones looking at your website. And if it doesn't look right, they'll go elsewhere.\n\nWe built them a new one in about a week. Nothing fancy, just clean and professional and actually working.\n\nDon't wait two years. If yours needs sorting, just give us a shout.", "type": "story"},
-            {"message": "We had a client come to us who'd paid someone to build them a website two years ago. It looked decent enough, but somehow it was never quite 'finished'.\n\nBits were missing. The blog page was empty. The gallery had placeholder images. And the whole thing was locked down so the client couldn't even update their own opening hours.\n\nWe sorted it all out in a few days. Gave them proper access, filled in the gaps, made sure everything actually pointed to their business properly.\n\nThey said it was the first time they'd actually been proud to share their website.\n\nThat's the whole point, isn't it?", "type": "story"},
-            {"message": "Quick one — we've been working with a client who runs a small shop. Lovely business, been going for years.\n\nBut their online presence was basically a Facebook page with no link to a website.\n\nWe built them a simple site — three pages, contact form, opening times, a bit about what they do. Took a fortnight.\n\nFirst week after launch, they had five new customers mention they'd found them online.\n\nThat's not unusual. That's just what happens when people can actually find you.", "type": "story"},
+            {"message": "Here is something a lot of businesses have in common: they know their website is not quite right, but they have been too busy to do anything about it.\n\nTotally understandable. You are focused on the work, not on the website.\n\nThe problem is, your customers are the ones looking at it. And if it does not look right, feels slow, or is hard to navigate, they will quietly move on.\n\nIf yours needs sorting, just give us a shout. We will have a proper look and tell you honestly what needs doing.", "type": "story"},
+            {"message": "Ever been quoted a price for a website that made you do a double take?\n\nSome agencies charge £10k, £15k or more for work that can be done properly for a fraction of that. Not all of them, obviously. But enough that it is worth being cautious.\n\nAlways get a second quote. Always ask exactly what you are getting for the money. And do not be afraid to walk away if it does not feel right.\n\nA good agency will be happy to explain everything clearly. No pressure, no hard sell.", "type": "story"},
+            {"message": "If you have ever hired a web developer who then disappeared mid-project, you are not alone.\n\nDeposits paid, work started, then silence. The site is half-finished, you have no access to anything, and the developer is not responding.\n\nIt is a horrible situation. And it happens more often than it should.\n\nIf that is you, we can help. We will sort out the mess, make sure you get full control, and finish the job properly.", "type": "story"},
+            {"message": "Quick one: when was the last time you Googled your own business?\n\nNot your name — your actual business. The thing you do. In your area.\n\nIf your website is not showing up on the first page, potential customers are finding someone else instead. Every single day.\n\nIt is worth checking. And if you do not like what you see, that is fixable.", "type": "story"},
         ],
         "engagement": [
             {"message": "Be honest — when was the last time you actually looked at your own website?\n\nNot 'I think it's fine.' Actually went on it, clicked around, pretended you were a customer.\n\nIf it's been a while, you might be surprised what you find.\n\nWhen did you last check yours?", "type": "engagement"},
@@ -228,6 +286,9 @@ PERSONALITY_CONTENT = {
             {"message": "Myth: 'I'll get a website when the business is bigger.'\n\nHere's the thing though — your website is literally what makes your business look bigger.\n\nA one-person operation with a proper website looks more established than a 10-person company with nothing online.\n\nYou don't need to wait. You just need to get started.", "type": "myth"},
             {"message": "Myth: 'My customers don't use the internet to find me.'\n\nWe hear this one a lot. And we get it — if you've been relying on word of mouth for years, why change?\n\nBut here's the thing: even if your customers don't Google you, the ones who don't know about you yet probably are.\n\nAre you making it easy for them to find you?", "type": "myth"},
         ],
+        "video": [
+            {"message": "Take a look at our latest video — see how we help local businesses get online properly.", "type": "video", "video_path": ""},
+        ],
     },
 
     # 3: Fun & Energetic
@@ -238,8 +299,8 @@ PERSONALITY_CONTENT = {
             {"message": "Who else is having one of THOSE weeks?\n\nYou know the ones. Everything that can go wrong does go wrong.\n\nDrop a 🙋 if this week has been a bit much.\n\n(We've all been there)", "type": "engagement"},
         ],
         "story": [
-            {"message": "This right here is why we love what we do.\n\nGot a message from a client last week saying they'd just had their best month ever. And a big part of that was down to finally having their online presence sorted properly.\n\nThere's nothing better than seeing a local business thrive.\n\nIf you're sitting there thinking 'I really should sort my stuff out' — that's your sign. Get in touch and let's make it happen 💪", "type": "story"},
-            {"message": "Behind the scenes of a typical day for us:\n\n☕ Coffee\n📞 Chat with a client who's been putting this off for months\n🎉 Get them sorted\n😊 Watch their face when they see the result\n☕ More coffee\n🔁 Repeat\n\nHonestly wouldn't have it any other way.", "type": "story"},
+            {"message": "This right here is why we love what we do.\n\nThere is nothing better than seeing a local business thrive. And a big part of that is finally having their online presence sorted properly.\n\nIf you are sitting there thinking 'I really should sort my stuff out' — that is your sign. Get in touch and let us make it happen.", "type": "story"},
+            {"message": "Behind the scenes of a typical day for us:\n\nCoffee\nChat with someone who has been putting this off for months\nGet them sorted\nWatch their face when they see the result\nMore coffee\nRepeat\n\nHonestly would not have it any other way.", "type": "story"},
         ],
         "promo": [
             {"message": "Right, we're going to say it.\n\nIf your online presence isn't working for you, it's working against you.\n\nWe help local businesses get properly set up — websites, social media, the lot.\n\nNo big agency nonsense. Just good work at fair prices.\n\nTag a business owner who needs to hear this 👇", "type": "promo"},
@@ -251,6 +312,9 @@ PERSONALITY_CONTENT = {
             {"message": "Myth busted: 'Social media doesn't work for local businesses.'\n\nActually it's the opposite. When someone in your area searches for what you do, your social media often shows up before your website.\n\nIf you're not on there properly, your competitor is taking those customers.\n\nJust saying 😉", "type": "myth"},
             {"message": "Myth busted: 'You need to post every day to grow on social media.'\n\nHonestly? Posting three times a week with something worth reading beats posting every day with filler.\n\nQuality over quantity. Always.", "type": "myth"},
             {"message": "Myth busted: 'Online reviews don't matter for small businesses.'\n\nThey matter more than anything. People check reviews before they pick up the phone.\n\nWhen was the last time you checked yours?", "type": "myth"},
+        ],
+        "video": [
+            {"message": "New video up — see what we've been working on.", "type": "video", "video_path": ""},
         ],
     },
 
@@ -267,8 +331,8 @@ PERSONALITY_CONTENT = {
             {"message": "We asked our clients what their biggest business challenge is. The answer was almost always the same.\n\nNot enough customers.\n\nNot not enough money. Not not enough time. Not enough customers.\n\nIf that sounds familiar, your online presence is probably the reason why.", "type": "engagement"},
         ],
         "story": [
-            {"message": "We took on a client 3 months ago who was spending £500 a month on ads.\n\nZero results. Not one conversion.\n\nWe rebuilt their landing page, fixed their targeting, and changed their offer.\n\nFirst month after the changes: 22 new customers.\n\nSame budget. Completely different result.\n\nIt's not about spending more. It's about spending smart.", "type": "story"},
-            {"message": "Client came to us frustrated. They had been in business for 10 years and were still relying on word of mouth.\n\nWe said: word of mouth is great. But you cannot control it. You cannot scale it. And you cannot depend on it.\n\nWe got their online presence sorted. Within three months, they had a waiting list.\n\nTen years of hard work. Three months of proper marketing.\n\nDo not leave it to chance.", "type": "story"},
+            {"message": "Here is something worth thinking about if you are spending money on ads.\n\nIf people are clicking but not converting, the problem is rarely the ads themselves. It is usually what happens after the click.\n\nA confusing landing page. A missing call to action. A site that does not look trustworthy. Any of these will kill your conversion rate no matter how good your ads are.\n\nBefore you increase your ad spend, check where the traffic is going. That is usually where the money is being wasted.", "type": "story"},
+            {"message": "Word of mouth is brilliant. If people are recommending your business, that says everything.\n\nBut here is the catch: even the best businesses hit a ceiling relying on word of mouth alone. You can only serve the customers who happen to hear about you.\n\nA proper online presence does not replace word of mouth. It amplifies it. It catches the people who never got the recommendation. And it means new customers can find you even when nobody is actively talking about you.\n\nThat is not leaving it to chance. That is being smart.", "type": "story"},
         ],
         "promo": [
             {"message": "Here's the truth most agencies won't tell you:\n\nYou don't need to spend thousands to get results.\n\nYou need the right strategy, executed properly.\n\nWe help businesses get more customers without the big agency price tag.\n\nIf you're tired of wasting money on things that don't work, drop us a message.\n\nLet's fix it.", "type": "promo"},
@@ -276,6 +340,9 @@ PERSONALITY_CONTENT = {
         ],
         "tech_tip": [
             {"message": "Your website is either working for you or against you.\n\nThere's no in between.\n\nIf it's slow, outdated, or hard to find on Google, it's costing you customers every single day.\n\nThe fix is usually faster and cheaper than you think.\n\nDrop us a message and we'll tell you exactly what needs sorting.", "type": "tech_tip"},
+        ],
+        "video": [
+            {"message": "Check out our latest video — see how we help businesses stand out.", "type": "video", "video_path": ""},
         ],
     },
 
@@ -304,6 +371,9 @@ PERSONALITY_CONTENT = {
         "myth": [
             {"message": "Myth: 'Creative work is just making things look pretty.'\n\nReality: Good creative work solves problems. It communicates. It makes people feel something.\n\nLooking nice is just a side effect.\n\nThe best design you've ever seen probably didn't look 'designed' at all. It just worked.\n\nThat's the goal.", "type": "myth"},
         ],
+        "video": [
+            {"message": "Watch our latest video — see the creative process in action.", "type": "video", "video_path": ""},
+        ],
     },
 
     # 6: Luxury & Aspirational
@@ -330,6 +400,9 @@ PERSONALITY_CONTENT = {
         ],
         "myth": [
             {"message": "Myth: 'Looking after yourself is selfish.'\n\nReality: You can't pour from an empty cup.\n\nTaking time for yourself — properly, not just scrolling on your phone — isn't indulgent. It's essential.\n\nThe best version of you is a rested version of you.\n\nWhen did you last properly switch off?", "type": "myth"},
+        ],
+        "video": [
+            {"message": "Experience the difference — watch our latest video.", "type": "video", "video_path": ""},
         ],
     },
 }
@@ -376,8 +449,14 @@ def get_time_slot():
         return "evening"
 
 
-def get_content_weights(personality_id, time_slot=None):
-    """Get content type weights based on personality and time of day."""
+def get_content_weights(personality_id, time_slot=None, engagement_boost=None):
+    """Get content type weights based on personality and time of day.
+
+    Args:
+        personality_id: Personality ID (1-6)
+        time_slot: Override time slot (morning/lunch/evening)
+        engagement_boost: dict of {content_type: multiplier} from recent likes
+    """
     if time_slot is None:
         time_slot = get_time_slot()
 
@@ -405,13 +484,25 @@ def get_content_weights(personality_id, time_slot=None):
         weights["promo"] = weights.get("promo", 10) + 10
         weights["myth"] = max(weights.get("myth", 10) - 5, 5)
 
+    # Engagement boost — multiply weights for content types the audience likes
+    if engagement_boost:
+        for ctype, multiplier in engagement_boost.items():
+            if ctype in weights:
+                weights[ctype] = int(weights[ctype] * multiplier)
+
     return weights
 
 
-def pick_content_weighted(personality_id, recent_messages=None):
-    """Pick content using personality + time-based weights."""
+def pick_content_weighted(personality_id, recent_messages=None, engagement_boost=None):
+    """Pick content using personality + time-based weights.
+
+    Args:
+        personality_id: Personality ID (1-6)
+        recent_messages: List of recent messages to avoid repeats
+        engagement_boost: dict of {content_type: multiplier} from recent likes
+    """
     slot = get_time_slot()
-    weights = get_content_weights(personality_id, slot)
+    weights = get_content_weights(personality_id, slot, engagement_boost)
 
     # Build weighted pool
     pool = []

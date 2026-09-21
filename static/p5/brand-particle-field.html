@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Brand Particle Field</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  .container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 1100px;
+    padding: 10px;
+  }
+  .canvas-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    aspect-ratio: 1 / 1;
+    max-width: min(100vh - 120px, 1080px);
+    position: relative;
+  }
+  canvas {
+    display: block;
+    border-radius: 4px;
+    max-width: 100%;
+    max-height: 100%;
+  }
+  .controls {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+  }
+  .controls button, .controls select {
+    padding: 8px 14px;
+    background: #1e1e2a;
+    border: 1px solid #2a2a35;
+    border-radius: 6px;
+    color: #c8c8d0;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .controls button:hover { background: #2a2a3a; }
+  .controls button.rec { background: #4a1a1a; border-color: #8a2a2a; color: #ff6b6b; }
+  .controls button.rec.active { background: #6a1a1a; animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: 0.5; } }
+  .controls label {
+    color: #888;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .controls input[type=range] {
+    width: 80px;
+    accent-color: #6a9bcc;
+  }
+  .status {
+    color: #555;
+    font-size: 11px;
+    font-family: monospace;
+    height: 16px;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="canvas-wrap" id="canvasWrap">
+    <!-- canvas goes here -->
+  </div>
+  <div class="controls">
+    <select id="clientSelect">
+      <option value="pdh">PDH Web Development</option>
+      <option value="megaspa">Megaspa Hot Tubs</option>
+    </select>
+    <button onclick="captureFrame()">Save PNG</button>
+    <button id="recBtn" class="rec" onclick="toggleRecording()">● Record</button>
+    <label>Speed <input type="range" id="speedRange" min="0" max="3" step="0.1" value="1"></label>
+    <label>Count <input type="range" id="countRange" min="200" max="4000" step="200" value="1500"></label>
+    <label>Fade <input type="range" id="fadeRange" min="2" max="30" step="1" value="10"></label>
+  </div>
+  <div class="status" id="status">Ready</div>
+</div>
+
+<script src="p5.min.js"></script>
+<script>
+// ============================================================
+// BRAND CONFIG
+// ============================================================
+const BRANDS = {
+  pdh: {
+    name: 'PDH Web Development',
+    primary: '#00ff00',
+    secondary: '#737373',
+    accent: '#88ff00',
+    background: '#0a0a0a',
+    text: '#e1e1e1',
+    logo: '../logos/pdh_web_development.png',
+    logoSize: 80
+  },
+  megaspa: {
+    name: 'Megaspa Hot Tubs',
+    primary: '#178087',
+    secondary: '#0b4f54',
+    accent: '#20b2aa',
+    background: '#0d1b1e',
+    text: '#e8f4f8',
+    logo: '../logos/megaspa_hot_tubs.png',
+    logoSize: 70
+  }
+};
+
+let particles = [];
+let flowField;
+let logoImg = {};
+let trailBuf;
+let isRecording = false;
+let capturer = null;
+let speed = 1;
+let targetCount = 1500;
+let fadeAmount = 10;
+let brandColors = { bg: [0,0,0], palette: [[0,255,0],[100,255,0]] };
+let currentBrand = 'pdh';
+let cx, cy;
+
+// ============================================================
+// FLOW FIELD
+// ============================================================
+function rebuildFlowField() {
+  let res = 20;
+  let cols = Math.ceil(width / res);
+  let rows = Math.ceil(height / res);
+  let f = [];
+  for (let i = 0; i < cols; i++) {
+    for (let j = 0; j < rows; j++) {
+      f.push(p5.Vector.fromAngle(0));
+    }
+  }
+  return { res, cols, rows, field: f };
+}
+
+function updateFlowField(ff, t) {
+  let sc = 0.004;
+  for (let i = 0; i < ff.cols; i++) {
+    for (let j = 0; j < ff.rows; j++) {
+      let a = noise(i * sc, j * sc, t * 0.04) * TWO_PI * 3
+            + noise(i * sc * 0.5 + 100, j * sc * 0.5, t * 0.025) * PI;
+      ff.field[i + j * ff.cols] = p5.Vector.fromAngle(a);
+    }
+  }
+}
+
+function lookupFlow(ff, x, y) {
+  let col = constrain(Math.floor(x / ff.res), 0, ff.cols - 1);
+  let row = constrain(Math.floor(y / ff.res), 0, ff.rows - 1);
+  return ff.field[col + row * ff.cols].copy();
+}
+
+// ============================================================
+// SETUP
+// ============================================================
+function setup() {
+  let wrap = document.getElementById('canvasWrap');
+  let sz = Math.min(wrap.clientWidth, window.innerHeight - 140, 1080);
+  let cnv = createCanvas(sz, sz);
+  cnv.parent('canvasWrap');
+  pixelDensity(1);
+  colorMode(RGB, 255);
+
+  cx = width / 2;
+  cy = height / 2;
+
+  // Trail buffer — explicit background
+  trailBuf = createGraphics(width, height);
+  trailBuf.background(0);
+
+  flowField = rebuildFlowField();
+
+  // Load logos
+  for (let key of ['pdh', 'megaspa']) {
+    logoImg[key] = null;
+    if (BRANDS[key].logo) {
+      loadImage(BRANDS[key].logo, img => { logoImg[key] = img; });
+    }
+  }
+
+  initParticles(targetCount);
+  loadBrand('pdh');
+  background(0);
+}
+
+// ============================================================
+// PARTICLES
+// ============================================================
+let Particles = [];
+
+function initParticles(n) {
+  Particles = [];
+  for (let i = 0; i < n; i++) {
+    Particles.push({
+      pos: createVector(random(width), random(height)),
+      prev: createVector(random(width), random(height)),
+      vel: createVector(0, 0),
+      acc: createVector(0, 0),
+      maxSpd: random(1.5, 4),
+      sz: random(0.8, 2.5),
+      phase: random(TWO_PI),
+      hueOff: random(0.3)
+    });
+  }
+}
+
+function updateParticles(n) {
+  while (Particles.length < n) {
+    Particles.push({
+      pos: createVector(random(width), random(height)),
+      prev: createVector(random(width), random(height)),
+      vel: createVector(0, 0), acc: createVector(0, 0),
+      maxSpd: random(1.5, 4), sz: random(0.8, 2.5),
+      phase: random(TWO_PI), hueOff: random(0.3)
+    });
+  }
+  if (Particles.length > n) Particles.length = n;
+}
+
+// ============================================================
+// BRAND
+// ============================================================
+function loadBrand(key) {
+  currentBrand = key;
+  let b = BRANDS[key];
+  let pal = [];
+  // Build palette from brand colours
+  let c1 = color(b.primary);
+  let c2 = color(b.accent);
+  let c3 = color(b.secondary);
+  pal.push(c1);
+  pal.push(lerpColor(c1, color(200,255,200), 0.2));
+  pal.push(c2);
+  pal.push(lerpColor(c2, color(200,255,200), 0.15));
+  pal.push(c3);
+  pal.push(lerpColor(c1, c2, 0.5));
+  brandColors = {
+    bg: color(b.background),
+    palette: pal
+  };
+  document.title = 'Particle Field - ' + b.name;
+}
+
+// ============================================================
+// DRAW
+// ============================================================
+function draw() {
+  let t = millis() * 0.001;
+
+  // Clear main canvas
+  background(0);
+
+  // Fade trail buffer
+  trailBuf.push();
+  trailBuf.noStroke();
+  trailBuf.fill(0, 0, 0, fadeAmount);
+  trailBuf.rect(0, 0, width, height);
+  trailBuf.pop();
+
+  // Update flow field every other frame
+  if (frameCount % 2 === 0) {
+    updateFlowField(flowField, t);
+  }
+
+  // Update and draw particles
+  let pal = brandColors.palette;
+  for (let p of Particles) {
+    let force = lookupFlow(flowField, p.pos.x, p.pos.y);
+    force.mult(0.7);
+    p.acc.add(force);
+    p.prev.x = p.pos.x;
+    p.prev.y = p.pos.y;
+    p.vel.add(p.acc);
+    p.vel.limit(p.maxSpd * speed);
+    p.pos.add(p.vel);
+    p.acc.mult(0);
+
+    // Wrap edges
+    if (p.pos.x > width) { p.pos.x = 0; p.prev.x = p.pos.x; }
+    if (p.pos.x < 0) { p.pos.x = width; p.prev.x = p.pos.x; }
+    if (p.pos.y > height) { p.pos.y = 0; p.prev.y = p.pos.y; }
+    if (p.pos.y < 0) { p.pos.y = height; p.prev.y = p.pos.y; }
+
+    // Draw to trail buffer
+    let idx = Math.floor(((t * 15 + p.hueOff * 360) / 360 * pal.length)) % pal.length;
+    let c = pal[idx];
+    let strokeAlpha = map(sin(t * 2 + p.phase), -1, 1, 60, 180);
+    trailBuf.stroke(red(c), green(c), blue(c), strokeAlpha);
+    trailBuf.strokeWeight(p.sz);
+    trailBuf.line(p.prev.x, p.prev.y, p.pos.x, p.pos.y);
+  }
+
+  // Draw trail buffer to main canvas
+  image(trailBuf, 0, 0);
+
+  // Logo overlay
+  let logo = logoImg[currentBrand];
+  if (logo && logo.width > 0) {
+    let b = BRANDS[currentBrand];
+    let ls = b.logoSize;
+    let pad = 25;
+    push();
+    // Semi-transparent bg bar at bottom
+    noStroke();
+    fill(0, 0, 0, 80);
+    rect(0, height - ls - pad * 2, width, ls + pad * 2);
+    // Logo
+    image(logo, pad, height - ls - pad, ls, ls);
+    // Brand name
+    fill(200, 200, 210, 220);
+    noStroke();
+    textFont('system-ui', 15);
+    textStyle(BOLD);
+    textAlign(LEFT, BOTTOM);
+    text(b.name, pad + ls + 10, height - pad - 2);
+    pop();
+  }
+
+  // Recording
+  if (isRecording && capturer) {
+    capturer.capture(document.querySelector('canvas'));
+  }
+}
+
+// ============================================================
+// EXPORT
+// ============================================================
+function captureFrame() {
+  saveCanvas('particle-field-' + currentBrand + '-' + nf(frameCount, 4), 'png');
+}
+
+function toggleRecording() {
+  let btn = document.getElementById('recBtn');
+  if (!isRecording) {
+    isRecording = true;
+    btn.classList.add('active');
+    btn.textContent = '■ Stop';
+    let sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/ccapture.js-npmfixed/build/CCapture.all.min.js';
+    sc.onload = () => {
+      capturer = new CCapture({
+        format: 'webm', framerate: 30, quality: 98,
+        name: 'particle-field-' + currentBrand
+      });
+      capturer.start();
+    };
+    document.head.appendChild(sc);
+  } else {
+    isRecording = false;
+    btn.classList.remove('active');
+    btn.textContent = '● Record';
+    if (capturer) {
+      capturer.stop();
+      capturer.save();
+      capturer = null;
+    }
+  }
+}
+
+// ============================================================
+// CONTROLS
+// ============================================================
+document.getElementById('clientSelect').addEventListener('change', function() {
+  let key = this.value;
+  loadBrand(key);
+  for (let p of Particles) {
+    p.pos = createVector(random(width), random(height));
+    p.prev = p.pos.copy();
+  }
+  trailBuf.background(0, 0, 0, 255);
+});
+
+document.getElementById('speedRange').addEventListener('input', function() {
+  speed = parseFloat(this.value);
+});
+
+document.getElementById('countRange').addEventListener('input', function() {
+  let n = parseInt(this.value);
+  updateParticles(n);
+});
+
+document.getElementById('fadeRange').addEventListener('input', function() {
+  fadeAmount = parseInt(this.value);
+});
+
+// Click to randomise
+function mousePressed() {
+  if (mouseX >= 0 && mouseX <= width && mouseY >= 0 && mouseY <= height) {
+    for (let p of Particles) {
+      p.pos = createVector(random(width), random(height));
+      p.prev = p.pos.copy();
+    }
+    trailBuf.background(0, 0, 0, 255);
+  }
+}
+</script>
+</body>
+</html>

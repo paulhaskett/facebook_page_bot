@@ -17,17 +17,106 @@ GRAPH_URL = "https://graph.facebook.com/v18.0"
 # Import personality engine
 sys.path.insert(0, BASE_DIR)
 from personality import (
-    pick_content_weighted, check_content_safety, get_content_for_personality,
-    get_content_weights, get_time_slot
+    pick_content_weighted, check_content_safety, get_content_for_personality
 )
-from database import get_client, get_recent_posts, log_post, get_content_pools, get_personality
+from database import get_client, get_recent_posts, log_post, log_post_attempt, log_twitter_post, get_content_pools, get_personality, record_post_metrics, get_db
+import re as _re_module
+
+# xurl path for Twitter/X posting
+XURL_PATH = os.path.join(BASE_DIR, "xurl")
+
+
+def _crosspost_to_twitter(client, message, fb_post_id=""):
+    """Cross-post to Twitter/X if the client has it enabled.
+    Returns (success, tweet_id_or_reason)."""
+    if not client.get("twitter_crosspost") and not client.get("twitter_enabled"):
+        return False, "Twitter crosspost not enabled"
+    if not os.path.exists(XURL_PATH):
+        print(f"[{client['name']}] Twitter: xurl CLI not found at {XURL_PATH}")
+        return False, "xurl not installed"
+
+    import subprocess
+    try:
+        # Check auth status first
+        r = subprocess.run([XURL_PATH, "auth", "status"], capture_output=True, text=True, timeout=10)
+        if r.returncode != 0 or "No apps registered" in r.stdout:
+            print(f"[{client['name']}] Twitter: xurl not authenticated")
+            return False, "xurl not authenticated"
+
+        # Strip link-in-comment hints for Twitter (links in main tweet body are fine on X)
+        tweet_text = message
+        if "\n\n🔗 Full article link in the comments" in tweet_text:
+            tweet_text = tweet_text.replace("\n\n🔗 Full article link in the comments", "")
+
+        # Truncate for Twitter's 280-char limit (or 4000 for verified)
+        if len(tweet_text) > 4000:
+            tweet_text = tweet_text[:3997] + "..."
+
+        # Post to Twitter
+        r = subprocess.run(
+            [XURL_PATH, "post", tweet_text],
+            capture_output=True, text=True, timeout=30
+        )
+        if r.returncode == 0:
+            tweet_id = r.stdout.strip()
+            # Log to database
+            log_twitter_post(client["id"], tweet_id, message, fb_post_id)
+            print(f"[{client['name']}] Twitter: Cross-posted as tweet {tweet_id}")
+            return True, tweet_id
+        else:
+            err = r.stderr.strip() or r.stdout.strip() or "Unknown error"
+            print(f"[{client['name']}] Twitter: Post failed: {err}")
+            return False, err
+    except Exception as e:
+        print(f"[{client['name']}] Twitter: Error: {e}")
+        return False, str(e)
+
+
+def cleanup_post_text(text, strip_emojis=True):
+    """Clean text for image rendering — strip emojis and markdown formatting.
+    Keeps the original text intact for Facebook captions (which support emojis)."""
+    if not text:
+        return ""
+    result = text
+    if strip_emojis:
+        # Strip emoji characters
+        emoji_pattern = _re_module.compile(
+            "[\U0001F600-\U0001F64F"   # emoticons
+            "\U0001F300-\U0001F5FF"   # symbols & pictographs
+            "\U0001F680-\U0001F6FF"   # transport & map
+            "\U0001F1E0-\U0001F1FF"   # flags
+            "\U00002702-\U000027B0"   # dingbats
+            "\U000024C2-\U0001F251"   # enclosed chars
+            "\U0001F900-\U0001F9FF"   # supplemental symbols
+            "\U0001FA00-\U0001FA6F"   # chess symbols
+            "\U0001FA70-\U0001FAFF"   # symbols extended-A
+            "\U00002600-\U000026FF"   # misc symbols
+            "\U0000FE00-\U0000FE0F"   # variation selectors
+            "\U0000200D"              # ZWJ
+            "\U00002B50"              # star
+            "\U00002757"              # exclamation
+            "\U0000203C"              # double exclamation
+            "\U00002049"              # exclamation question
+            "\U000000A9"              # copyright
+            "\U000000AE"              # registered
+            "\U00002122"              # TM
+            "\U00002934"              # arrow
+            "\U00002935"              # arrow
+            "]+", _re_module.UNICODE)
+        result = emoji_pattern.sub('', result)
+    # Strip markdown bold/italic markers (only ** and __ pairs)
+    result = result.replace('**', '').replace('__', '')
+    # Strip multiple spaces
+    result = _re_module.sub(r'  +', ' ', result)
+    # Strip leading/trailing whitespace
+    result = result.strip()
+    return result
 
 # ---- AI Reply System ----
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+ZEN_URL = "https://opencode.ai/zen/v1/chat/completions"
 
-def _get_openrouter_key():
-    """Read OpenRouter API key from .env file."""
-    # Check multiple locations for the .env file
+def _get_zen_key():
+    """Read OpenCode Zen API key from .env file."""
     search_paths = [
         os.path.join(BASE_DIR, ".env"),
         "/opt/data/.env",
@@ -37,9 +126,9 @@ def _get_openrouter_key():
         if os.path.exists(env_path):
             with open(env_path) as f:
                 for line in f:
-                    if line.strip().startswith("OPENROUTER_API_KEY="):
+                    if line.strip().startswith("OPENCODE_ZEN_API_KEY="):
                         return line.strip().split("=", 1)[1].strip()
-    return os.environ.get("OPENROUTER_API_KEY", "")
+    return os.environ.get("OPENCODE_ZEN_API_KEY", "")
 
 def is_spam_comment(text):
     """Basic spam filter to protect AI reply credits. Returns True if spam."""
@@ -74,8 +163,8 @@ def get_ai_reply(commenter, comment_text, client_name, personality_desc, tone, p
 
     # Resolve API key and model: client-specific first, then global fallback
     api_key = None
-    model = "openrouter/owl-alpha"
-    base_url = OPENROUTER_URL
+    model = "big-pickle"
+    base_url = ZEN_URL
 
     if client_id:
         from database import get_client, decrypt_key
@@ -91,7 +180,7 @@ def get_ai_reply(commenter, comment_text, client_name, personality_desc, tone, p
 
     # Fall back to global key
     if not api_key:
-        api_key = _get_openrouter_key()
+        api_key = _get_zen_key()
     if not api_key:
         return None, "No AI API key found (no client key and no global key)"
 
@@ -214,9 +303,52 @@ def get_client_content_pool(client_id, personality_id):
     return get_content_for_personality(2)  # Friendly & Casual
 
 
+def calc_engagement_boost(client_id, min_posts=5):
+    """Compare likes per content_type vs average to find what the audience likes best.
+
+    Returns dict like {'tech_tip': 1.8, 'engagement': 1.0} — multipliers
+    to apply to content selection weights. Only returns content_types that
+    outperform the average by >15%.
+    """
+    from database import get_db
+    db = get_db()
+    rows = db.execute(
+        "SELECT pm.likes, p.content_type FROM post_metrics pm "
+        "JOIN posts p ON p.post_id = pm.post_id AND p.client_id = pm.client_id "
+        "WHERE pm.client_id=? AND pm.likes > 0 AND p.content_type IS NOT NULL "
+        "ORDER BY pm.id DESC LIMIT 30",
+        (client_id,)
+    ).fetchall()
+
+    if len(rows) < min_posts:
+        return {}
+
+    # Group likes by content_type
+    from collections import defaultdict
+    type_likes = defaultdict(list)
+    for likes, ctype in rows:
+        type_likes[ctype].append(likes)
+
+    all_likes = [likes for likes, _ in rows]
+    avg_all = sum(all_likes) / len(all_likes)
+
+    if avg_all == 0:
+        return {}
+
+    boost = {}
+    for ctype, likes_list in type_likes.items():
+        if len(likes_list) >= 2:
+            avg_ct = sum(likes_list) / len(likes_list)
+            ratio = avg_ct / avg_all
+            if ratio > 1.15:  # >15% above average = worth boosting
+                boost[ctype] = min(ratio * 1.5, 3.0)  # cap at 3x to avoid domination
+
+    return boost
+
+
 def pick_client_content(client_id, personality_id, recent_messages=None):
     """Pick content for a client using their pool or personality defaults."""
-    # Try client-specific pool first (only if we have enough variety)
+    # Try client-specific pool first
     client_pools = get_content_pools(client_id=client_id)
     if client_pools and len(client_pools) >= 3:
         pool = [dict(p) for p in client_pools]
@@ -224,64 +356,187 @@ def pick_client_content(client_id, personality_id, recent_messages=None):
             available = [p for p in pool if p.get("message", "") not in recent_messages]
             if available:
                 pool = available
-        chosen = random.choice(pool)
+
+        # Prioritise blog_article content — post those first before other content
+        blog_articles = [p for p in pool if p.get("content_type") == "blog_article"]
+        if blog_articles:
+            chosen = random.choice(blog_articles)
+        else:
+            chosen = random.choice(pool)
+
         chosen["type"] = chosen.get("content_type", "general")
         return chosen
 
     # Use personality-weighted selection (generates varied content automatically)
-    return pick_content_weighted(personality_id, recent_messages)
+    boost = calc_engagement_boost(client_id)
+    if boost:
+        print(f"  Engagement boost: {boost}")
+    return pick_content_weighted(personality_id, recent_messages, boost)
 
 
-def do_post(client_id):
-    """Post to a client's Facebook page using personality-matched content, with branded image."""
+def do_post(client_id, post_type="auto"):
+    """Post to a client's Facebook page using personality-matched content.
+    
+    post_type controls the visual format:
+      "auto"   - rotate between image and video based on weights
+      "image"  - branded Tron-style image (default)
+      "video"  - Hyperframes video generated from website content
+    """
     client = get_client(client_id)
     if not client:
         print(f"Client {client_id} not found")
+        log_post_attempt(client_id, post_type, "failure", "Client not found")
         return None
     if not client["active"] or client["paused"]:
-        print(f"Client {client_id} is {'paused' if client['paused'] else 'inactive'}")
+        reason = "paused" if client['paused'] else "inactive"
+        print(f"Client {client_id} is {reason}")
+        log_post_attempt(client_id, post_type, "failure", reason)
         return None
 
     personality_id = client.get("personality_id")
     page_id = client["page_id"]
     token = client["page_token"]
 
+    # ---- Post type rotation ----
+    if post_type == "auto":
+        post_type = "image"
+        print(f"[{client['name']}] Post type: image (video rotation disabled)")
+
+    # For video posts, use the video generation pipeline instead of content pool
+    if post_type == "video":
+        try:
+            from video_gen import generate_video_for_client
+            video_path, video_id, err = generate_video_for_client(client_id)
+            if err:
+                print(f"[{client['name']}] Video post failed: {err} — falling back to image")
+                post_type = "image"  # Fall through to image post
+            elif video_id:
+                print(f"[{client['name']}] Posted video: {video_id}")
+                return video_id
+            elif video_path:
+                print(f"[{client['name']}] Video created (not uploaded): {video_path}")
+                return video_path
+            else:
+                print(f"[{client['name']}] Video returned nothing — falling back to image")
+                post_type = "image"
+        except Exception as e:
+            print(f"[{client['name']}] Video generation error: {e} — falling back to image")
+            post_type = "image"
+
     # Get recent posts to avoid repeats
     recent = get_recent_posts(client_id, 15)
     recent_msgs = [p["message"] for p in recent]
 
-    # Pick content
-    content = pick_client_content(client_id, personality_id, recent_msgs)
-
-    # Build post message
-    post_message = content["message"]
-    if content.get("hashtags"):
-        post_message += f"\n\n{content['hashtags']}"
-
-    # Safety check before posting
-    is_safe, safety_reason = check_content_safety(post_message)
-    if not is_safe:
-        print(f"[{client['name']}] BLOCKED by safety filter: {safety_reason}")
-        content = pick_client_content(client_id, personality_id, recent_msgs + [content["message"]])
-        post_message = content["message"]
+    # Safety check before posting — GLOBAL filter, applies to ALL clients and personalities
+    # Try up to 5 content picks before giving up
+    post_message = None
+    chosen_content = None
+    for attempt in range(5):
+        content = pick_client_content(client_id, personality_id, recent_msgs)
+        candidate = content["message"]
         if content.get("hashtags"):
-            post_message += f"\n\n{content['hashtags']}"
-        is_safe, safety_reason = check_content_safety(post_message)
-        if not is_safe:
-            print(f"[{client['name']}] Second attempt also BLOCKED: {safety_reason}. Skipping post.")
+            candidate += f"\n\n{content['hashtags']}"
+        is_safe, safety_reason = check_content_safety(candidate)
+        if is_safe:
+            post_message = candidate
+            chosen_content = content
+            break
+        print(f"[{client['name']}] Attempt {attempt+1} BLOCKED by global safety filter: {safety_reason}")
+        # Add blocked message to recent list so we don't pick it again
+        recent_msgs = recent_msgs + [content["message"]]
+
+    if post_message is None:
+        print(f"[{client['name']}] ALL 5 ATTEMPTS BLOCKED by global safety filter. Skipping post.")
+        log_post_attempt(client_id, post_type, "failure", "All 5 content attempts blocked by global safety filter")
+        return None
+
+    # Blog articles: tell people the article link is in the comments
+    # ONLY append the note when there's an actual link_comment to post —
+    # otherwise the caption promises a link that never appears (silent
+    # failure when the pipeline inserted the item with an empty link_comment).
+    if (chosen_content.get("type") == "blog_article" or chosen_content.get("content_type") == "blog_article") and chosen_content.get("link_comment"):
+        post_message += "\n\n🔗 Full article link in the comments 👇"
+
+    # Strip markdown formatting (**bold**, __italic__) from the Facebook caption
+    # Facebook doesn't render markdown — it shows as literal ** characters
+    post_message = cleanup_post_text(post_message, strip_emojis=False)
+
+    # ---- Text-only posts (organic look, no branded image) ----
+    if chosen_content.get("type") == "text" or chosen_content.get("content_type") == "text":
+        try:
+            resp = requests.post(
+                f"{GRAPH_URL}/{page_id}/feed",
+                params={"access_token": token, "message": post_message},
+                timeout=30
+            )
+            result = resp.json()
+            if "id" in result:
+                post_id = result["id"]
+                log_post(client_id, post_id, chosen_content["message"], "text", post_type="text")
+                print(f"[{client['name']}] Posted text: {post_id}")
+                record_post_metrics(client_id, post_id, 0, 0, 0, 0, 0)
+                _crosspost_to_twitter(client, post_message, post_id)
+                return post_id
+            else:
+                print(f"[{client['name']}] Text post failed: {result.get('error', {}).get('message', result)[:200]}")
+                return None
+        except Exception as e:
+            print(f"[{client['name']}] Text post error: {e}")
             return None
 
+    # ---- Pre-existing video content from pool ----
+    if chosen_content.get("type") == "video" or chosen_content.get("content_type") == "video":
+        video_path = chosen_content.get("video_path", "")
+        if video_path and os.path.exists(video_path):
+            try:
+                from video_gen import upload_facebook_video
+                video_id, err = upload_facebook_video(
+                    page_id, token, video_path,
+                    title=f"{client['name']}",
+                    description=post_message,
+                )
+                if err:
+                    print(f"[{client['name']}] Video upload failed: {err}")
+                    return None
+                log_post(client_id, video_id, post_message, "video", post_type="video")
+                print(f"[{client['name']}] Posted video: {video_id}")
+                record_post_metrics(client_id, video_id, 0, 0, 0, 0, 0)
+                return video_id
+            except Exception as e:
+                print(f"[{client['name']}] Video upload error: {e}")
+                return None
+        else:
+            print(f"[{client['name']}] Video content selected but no video file found: {video_path}")
+            return None
+
+    # ---- IMAGE + TEXT CONTENT ----
     # Generate branded image
     image_path = None
     brand_style = client.get("brand_style") or {}
-    if brand_style and brand_style.get("colours"):
+
+    if post_type == "video":
+        logged_post_type = "video"
+    else:
+        logged_post_type = "image"
+
+    if not image_path and brand_style and brand_style.get("colours"):
         try:
             from image_gen import generate_post_image
+
+            # Extract product data for product posts
+            product_image_url = chosen_content.get("product_image", "") if chosen_content.get("type") == "product" else None
+            product_price = None
+
             image_path = generate_post_image(
                 client_name=client["name"],
-                message=content["message"],
+                message=cleanup_post_text(chosen_content["message"]),
                 brand_style=brand_style,
-                content_type=content.get("type", "general"),
+                content_type=chosen_content.get("type", "general"),
+                website=client.get("website", ""),
+                page_id=client.get("page_id"),
+                page_token=client.get("page_token"),
+                product_image_url=product_image_url,
+                product_price=product_price,
             )
             if image_path:
                 print(f"[{client['name']}] Generated image: {image_path}")
@@ -289,16 +544,18 @@ def do_post(client_id):
             print(f"[{client['name']}] Image generation failed: {e}")
             image_path = None
 
+    post_id = None
     try:
         # If we have an image, use the /photos endpoint (image + message together)
         if image_path and os.path.exists(image_path):
             post_id = upload_facebook_photo(page_id, token, image_path, post_message)
             if post_id:
-                log_post(client_id, post_id, content["message"], content.get("type", "general"))
-                print(f"[{client['name']}] Posted with image ({content.get('type', 'general')}): {post_id}")
+                log_post(client_id, post_id, chosen_content["message"], chosen_content.get("type", "general"), post_type=logged_post_type)
+                print(f"[{client['name']}] Posted with image ({logged_post_type}, {chosen_content.get('type', 'general')}): {post_id}")
 
                 # If there's a link, post it as the FIRST COMMENT
-                if content.get("link_comment"):
+                comment_added = False
+                if chosen_content.get("link_comment"):
                     time_module.sleep(2)
                     comment_token = token
                     # Retry up to 3 times on timeout
@@ -307,12 +564,13 @@ def do_post(client_id):
                             comment_resp = secure_facebook_request(
                                 'POST',
                                 f"{GRAPH_URL}/{post_id}/comments",
-                                params={"access_token": comment_token, "message": content["link_comment"]},
+                                params={"access_token": comment_token, "message": chosen_content["link_comment"]},
                                 timeout=30
                             )
                             comment_result = comment_resp.json()
                             if "id" in comment_result:
                                 print(f"[{client['name']}] Added link in first comment")
+                                comment_added = True
                                 break
                             else:
                                 err = comment_result.get("error", {}).get("message", "Unknown")[:80]
@@ -326,12 +584,29 @@ def do_post(client_id):
                                 print(f"[{client['name']}] Comment error: {e}")
                                 break
 
+                record_post_metrics(client_id, post_id, 0, 0, 0, 0, 0)
+                _crosspost_to_twitter(client, post_message, post_id)
+                if chosen_content.get("link_comment") and not comment_added:
+                    log_post_attempt(client_id, post_type, "success", "Posted with image; LINK COMMENT MISSING (caption promised link in comments)", post_id=post_id)
+                else:
+                    log_post_attempt(client_id, post_type, "success", "Posted with image", post_id=post_id)
+
+                # Disable pool item so it can't be posted again
+                pool_id = chosen_content.get("id")
+                if pool_id:
+                    db = get_db()
+                    db.execute("UPDATE content_pools SET enabled = 0 WHERE id = ?", (pool_id,))
+                    db.commit()
+                    db.close()
+                    print(f"[{client['name']}] Disabled pool item #{pool_id} (already posted)")
+
                 return post_id
             else:
                 print(f"[{client['name']}] Photo post failed, falling back to text-only")
+                log_post_attempt(client_id, post_type, "failure", "Photo upload failed, text fallback")
                 # Fall through to text-only post
-        else:
-            # Text-only post (no image available)
+        if not post_id:
+            # Text-only post — used when no image OR photo upload failed
             resp = secure_facebook_request(
                 'POST',
                 f"{GRAPH_URL}/{page_id}/feed",
@@ -340,10 +615,12 @@ def do_post(client_id):
             result = resp.json()
             if "id" in result:
                 post_id = result["id"]
-                log_post(client_id, post_id, content["message"], content.get("type", "general"))
-                print(f"[{client['name']}] Posted text-only ({content.get('type', 'general')}): {post_id}")
+                log_post(client_id, post_id, chosen_content["message"], chosen_content.get("type", "general"), post_type=logged_post_type)
+                print(f"[{client['name']}] Posted text-only ({logged_post_type}, {chosen_content.get('type', 'general')}): {post_id}")
+                record_post_metrics(client_id, post_id, 0, 0, 0, 0, 0)
 
-                if content.get("link_comment"):
+                comment_added = False
+                if chosen_content and chosen_content.get("link_comment"):
                     time_module.sleep(2)
                     comment_token = token
                     # Retry up to 3 times on timeout
@@ -352,12 +629,13 @@ def do_post(client_id):
                             comment_resp = secure_facebook_request(
                                 'POST',
                                 f"{GRAPH_URL}/{post_id}/comments",
-                                params={"access_token": comment_token, "message": content["link_comment"]},
+                                params={"access_token": comment_token, "message": chosen_content["link_comment"]},
                                 timeout=30
                             )
                             comment_result = comment_resp.json()
                             if "id" in comment_result:
                                 print(f"[{client['name']}] Added link in first comment")
+                                comment_added = True
                                 break
                             else:
                                 err = comment_result.get("error", {}).get("message", "Unknown")[:80]
@@ -371,12 +649,19 @@ def do_post(client_id):
                                 print(f"[{client['name']}] Comment error: {e}")
                                 break
 
+                _crosspost_to_twitter(client, post_message, post_id)
+                if chosen_content and chosen_content.get("link_comment") and not comment_added:
+                    log_post_attempt(client_id, post_type, "success", "Text-only fallback; LINK COMMENT MISSING (caption promised link in comments)", post_id=post_id)
+                else:
+                    log_post_attempt(client_id, post_type, "success", "Text-only fallback", post_id=post_id)
                 return post_id
             else:
                 print(f"[{client['name']}] Post failed: {result}")
+                log_post_attempt(client_id, post_type, "failure", f"Post API error: {result[:200] if isinstance(result, str) else result.get('error', {}).get('message', 'unknown')[:200]}")
                 return None
     except Exception as e:
         print(f"[{client['name']}] Error: {e}")
+        log_post_attempt(client_id, post_type, "failure", f"Exception: {e}")
         return None
 
 
@@ -694,17 +979,37 @@ def do_check_replies(client_id):
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
-        print("Usage: python3 run_client.py <client_id> <post|check_replies>")
+        print("Usage: python3 run_client.py <client_id> <post|check_replies|video_post> [--ascii] [--image] [--video]")
         sys.exit(1)
 
     cid = int(sys.argv[1])
     cmd = sys.argv[2]
 
     if cmd == "post":
-        result = do_post(cid)
+        # Determine post type from flags
+        if "--ascii" in sys.argv:
+            post_type = "ascii"
+        elif "--image" in sys.argv:
+            post_type = "image"
+        elif "--video" in sys.argv:
+            post_type = "video"
+        else:
+            post_type = "auto"  # rotate by default
+        result = do_post(cid, post_type=post_type)
         sys.exit(0 if result else 1)
     elif cmd == "check_replies":
         do_check_replies(cid)
+    elif cmd == "video_post":
+        from video_gen import generate_video_for_client
+        video_path, video_id, err = generate_video_for_client(cid)
+        if err:
+            print(f"Video post failed: {err}")
+            sys.exit(1)
+        if video_id:
+            print(f"Video posted: {video_id}")
+        elif video_path:
+            print(f"Video created (not uploaded): {video_path}")
+        sys.exit(0)
     else:
         print(f"Unknown command: {cmd}")
         sys.exit(1)

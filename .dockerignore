@@ -1,0 +1,9 @@
+__pycache__
+*.pyc
+*.pyo
+venv/
+.env
+*.db
+static/generated_images/*
+static/generated_videos/*
+static/logos/*

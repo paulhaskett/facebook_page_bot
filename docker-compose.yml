@@ -1,0 +1,24 @@
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fb-dashboard
+    user: root
+    ports:
+      - "8080:8080"
+    volumes:
+      - /home/pi/Projects/fb-page-manager/dashboard.db:/app/dashboard.db
+      - /home/pi/Projects/fb-page-manager/static/logos:/app/static/logos
+      - /home/pi/Projects/fb-page-manager/static/generated_images:/app/static/generated_images
+      - /home/pi/Projects/fb-page-manager/static/generated_videos:/app/static/generated_videos
+    environment:
+      - TZ=Europe/London
+      - FLASK_ENV=production
+    restart: unless-stopped
+    networks:
+      - fb-net
+
+networks:
+  fb-net:
+    driver: bridge

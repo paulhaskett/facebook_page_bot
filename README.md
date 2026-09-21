@@ -13,11 +13,11 @@ A multi-client Facebook Page management dashboard running on Raspberry Pi. Auto-
 ### Installation
 ```bash
 # Clone or copy the project
-cd /opt/data/fb-dashboard
+cd /projects/fb-page-manager
 
 # Create virtual environment (if not exists)
-python3 -m venv /opt/data/fb-dashboard-env
-source /opt/data/fb-dashboard-env/bin/activate
+python3 -m venv /projects/fb-page-manager/venv
+source /projects/fb-page-manager/venv/bin/activate
 
 # Install dependencies
 pip install flask requests pillow cryptography bleach
@@ -58,11 +58,56 @@ The system uses 6 cron jobs for automation. See `docs/PROJECT_OVERVIEW.md` for d
 Manual post test:
 ```bash
 /opt/data/scripts/fb-post.sh
+
+# Or post with ASCII art terminal-style image:
+cd /projects/fb-page-manager && /projects/fb-page-manager/venv/bin/python3 run_client.py 1 post --ascii
 ```
 
 Manual reply check:
 ```bash
-cd /opt/data/fb-dashboard && /opt/data/fb-dashboard-env/bin/python3 run_client.py 1 check_replies
+cd /projects/fb-page-manager && /projects/fb-page-manager/venv/bin/python3 run_client.py 1 check_replies
+```
+
+## Blog-to-Facebook Pipeline
+
+The Blog-to-FB pipeline (`scripts/blog-to-fb.py`) scans RSS feeds in
+`blogwatcher-cli`, keyword-matches articles to active clients, batches
+them through OpenRouter, and inserts the generated Facebook posts into
+the per-client content pool. Runs once daily at 9am UTC.
+
+**Audience gating (added 2026-08-14):** The pipeline enforces relevance
+at two stages so PDH's clients see only WordPress/WooCommerce/business
+content (not generic tech news), and Megaspa's audience sees only
+pool/spa/hot-tub content:
+
+1. **Keyword filter** (`kw_match()`) — 5-tier priority vocabulary
+   (`priority`, `medium`, `low`, `ai_low`, `occasional`) plus an
+   extensive `excl` list. Generic dev-tutorial terms (`tutorial`,
+   `javascript`, `react`, `python`, `node`, `cve`, `exploit`,
+   `zero day`, `ai safety`, `ai ethics`, etc.) were removed in
+   favour of strict WP/Woo/business vocabulary (`web design`,
+   `web hosting`, `managed hosting`, `core web vitals`, `local seo`,
+   `wcag`, `gdpr`, etc.).
+2. **Domain insert-time lockdown** (`insert()`) — PDH (cid=1) blocks
+   pool/spa URLs outright and only allows WP/Woo URL paths on
+   normally non-target dev-tutorial domains (e.g. `sitepoint.com/wordpress`).
+   Megaspa (cid=2) blocks WP/Woo/business URLs outright; only pool/spa
+   content from Pool Magazine and Marquis Hot Tubs is queued.
+
+**Removed source feeds (2026-08-14):** TechCrunch, FreeCodeCamp,
+SitePoint, MIT Technology Review, LogRocket, David Walsh, A List
+Apart — all replaced or made redundant with stricter keyword rules +
+domain lockdown.
+
+**Tracked feeds (currently 17):** WordPress.org News, WordPress Dev
+Blog, WPBeginner, WPTavern, WPMayor, WPMUDEV, WooCommerce Blog,
+WooCommerce Dev, Kinsta Blog, Elegant Themes (Divi), Smashing
+Magazine, CSS-Tricks, web.dev, SmallBusiness UK, Startups UK,
+Pool Magazine, Marquis Hot Tubs Blog.
+
+Manual run:
+```bash
+cd /projects/fb-page-manager && ./scripts/blog-to-fb.sh
 ```
 
 ## Documentation
@@ -134,7 +179,7 @@ OpenRouter rate limit hit. Posting jobs use `no_agent: true` to avoid this. AI r
 ### Dashboard not loading
 1. Check Flask is running: `curl -s http://localhost:8080/`
 2. Check watchdog: `/opt/data/scripts/fb-watchdog.sh`
-3. Restart manually: `cd /opt/data/fb-dashboard && /opt/data/fb-dashboard-env/bin/python3 app.py`
+3. Restart manually: `cd /projects/fb-page-manager && /projects/fb-page-manager/venv/bin/python3 app.py`
 
 ### Duplicate personality content
 The weighted random selector avoids repeats for the last 15 posts. With 31 templates for personality 1, you get about 10 unique days before any repeat.
