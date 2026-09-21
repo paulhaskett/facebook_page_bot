@@ -534,12 +534,14 @@ def is_pdh_wordpress_woocommerce_article(art):
     if not text:
         return False
 
-    # Explicitly reject known off-topic signals even if an article contains
-    # a stray platform word in a category or snippet.
+    # Reject known off-topic and competitor signals before the WordPress
+    # allowlist. PDH designs and sells its own themes, so promotional content
+    # for third-party theme builders is not suitable for its audience.
     rejected = (
         "ai startup", "ai funding", "venture capital", "electric vehicle",
         "air taxi", "crypto", "bitcoin", "nft", "gaming", "playstation",
         "iphone", "android phone", "app store drama", "social media trends",
+        "divi", "elegant themes", "elementor",
     )
     if any(term in text for term in rejected):
         return False

@@ -45,6 +45,17 @@ class BlogPipelineTests(unittest.TestCase):
             "url": "https://example.test/post"
         }))
 
+    def test_competitor_theme_builder_content_is_rejected(self):
+        for article in (
+            {"title": "Divi 5 accessibility bundle", "url": "https://example.test/divi"},
+            {"title": "Elegant Themes releases new Divi layouts", "url": "https://example.test/post"},
+            {"title": "Elementor design toolkit for WordPress", "url": "https://example.test/post"},
+        ):
+            with self.subTest(title=article["title"]):
+                self.assertFalse(
+                    blog_to_fb.is_pdh_wordpress_woocommerce_article(article)
+                )
+
     def test_budget_selects_at_most_three_articles(self):
         articles = [
             {"id": i, "title": "WordPress update %s" % i,
