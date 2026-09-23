@@ -515,12 +515,11 @@ MAX_PDH_ARTICLES_PER_RUN = 3
 
 
 def is_pdh_wordpress_woocommerce_article(art):
-    """Return True only for articles directly about WordPress or WooCommerce.
+    """Return True for owner-facing website and online-business advice only.
 
-    This gate deliberately rejects generic hosting, SEO, AI, security,
-    marketing, and business articles before they can consume an LLM call.
-    A direct platform signal is required in the title, categories, source,
-    URL, or summary; broad business vocabulary is not enough.
+    The platform mention is not enough: a small-business or website-owner
+    benefit must be clear, and developer/plugin/theme implementation content is
+    rejected before the article can consume an LLM call.
     """
     fields = [
         art.get("title", ""),
@@ -534,14 +533,18 @@ def is_pdh_wordpress_woocommerce_article(art):
     if not text:
         return False
 
-    # Reject known off-topic and competitor signals before the WordPress
-    # allowlist. PDH designs and sells its own themes, so promotional content
-    # for third-party theme builders is not suitable for its audience.
     rejected = (
         "ai startup", "ai funding", "venture capital", "electric vehicle",
         "air taxi", "crypto", "bitcoin", "nft", "gaming", "playstation",
         "iphone", "android phone", "app store drama", "social media trends",
         "divi", "elegant themes", "elementor",
+        # Developer-oriented material is not suitable for the page audience.
+        "developer", "developers", "developer api", "api reference",
+        "plugin", "plugins", "theme framework", "theme development",
+        "block development", "custom block", "javascript", "typescript",
+        "frontend", "backend", "css", "html", "php", "cli", "sdk",
+        "code snippet", "source code", "release notes", "changelog",
+        "github", "repository", "unit test", "debugging",
     )
     if any(term in text for term in rejected):
         return False
@@ -550,10 +553,29 @@ def is_pdh_wordpress_woocommerce_article(art):
         "wordpress", "wordpress.org", "wordpress.com", "wpbeginner",
         "wptavern", "wpmu dev", "wpmudev", "wp mayor", "wpmayor",
         "wp engine", "wp cli", "wp-cli", "gutenberg", "block editor",
-        "elementor", "divi", "woocommerce", "woocommerce.com",
-        "woo.com", "woo ", "woo-",
+        "woocommerce", "woocommerce.com", "woo.com", "woo ", "woo-",
     )
-    return any(term in text for term in direct_terms)
+    owner_context_terms = (
+        "small business", "business owner", "website owner", "site owner",
+        "customers", "customer", "enquir", "sales", "orders", "bookings",
+        "online shop", "online store", "business website", "website visitors",
+        "local business",
+    )
+    owner_topic_terms = (
+        "abandoned checkout", "checkout", "payments", "payment gateway",
+        "product page", "enquir", "sales", "orders", "bookings",
+        "local search", "local seo", "local visibility",
+        "hosting", "domain", "backup", "backups", "privacy", "gdpr",
+        "accessibility", "page speed", "site speed", "slow website",
+        "website cost", "website price", "online presence",
+    )
+    has_owner_context = any(term in text for term in owner_context_terms)
+    has_owner_topic = any(term in text for term in owner_topic_terms)
+    has_platform_context = any(term in text for term in direct_terms)
+    return (
+        (has_platform_context and has_owner_topic)
+        or (has_owner_context and has_owner_topic)
+    )
 
 
 def select_pdh_articles_with_budget(articles):
@@ -591,31 +613,32 @@ def llm_process_batch(articles, cname, key):
     
     sp = f"""You are a social media manager for {cname}. {client_desc}
 
-Below are {len(articles)} articles. For EACH one, decide whether PDH's CLIENTS would find it useful. PDH's clients are UK small businesses who want WordPress sites, WooCommerce shops, and a working online presence — they are not software developers, tech investors, or AI researchers.
+Below are {len(articles)} articles. For EACH one, decide whether PDH's CLIENTS would find it useful. PDH's clients are UK small-business owners and website owners who want more enquiries, sales, bookings, and customer trust — they are not software developers, plugin authors, tech investors, or AI researchers.
 
-DEFAULT IS TO REJECT. Only post if the article directly helps a small business owner run or grow their website/online store.
+DEFAULT IS TO REJECT. Only post if the article gives a practical, plain-English action or warning that helps an owner run or grow a business website or online shop.
 
 REJECT (use NOPE — omit from output) any article that is primarily about:
+- Plugin or theme releases, comparisons, installation guides, configuration, or development
+- Developer APIs, code, CLI, SDKs, frameworks, JavaScript, CSS, HTML, PHP, block development, or technical documentation
+- Developer release notes, changelogs, debugging, or implementation tutorials
 - AI startup funding rounds, valuations, IPOs, acquisitions, lawsuits
 - AI safety, AI ethics, AI alignment, AI regulation
 - Electric vehicles, air taxis, autonomous vehicles, transport infrastructure
 - Consumer gadgets, app store drama, gaming, crypto, NFTs
-- Generic "tech news" with no website/business angle (broken links found at
-  sitepoint.com, freecodecamp.org tutorials unrelated to WordPress or running
-  a business online, MIT Tech Review / Technology Review articles, social-media-
-  as-a-platform company news)
-- Developer-only topics: PDF.js hacks, low-level CVE exploits, EHR/medical
-  platforms, dev-tooling comparisons unrelated to running a website
+- Generic "tech news" with no website/business-owner angle
 
-KEEP only if the article genuinely helps a UK small business owner with:
-- WordPress / WooCommerce (plugins, themes, updates, security, maintenance)
-- Website performance, SEO, hosting, backups, GDPR/privacy compliance
-- Online store / ecommerce operations (payment gateways, shipping, checkout)
-- Social media / Facebook / Instagram marketing for their business
-- Practical AI use for a small shop/site owner (chatbots, content, automation)
+KEEP only if the article genuinely helps a UK small-business owner or website owner with:
+- Getting more enquiries, sales, bookings, visitors, or customer trust
+- Website costs, hosting, domains, backups, speed, privacy, or accessibility explained plainly
+- Online shop operations such as payment, shipping, checkout, or product pages
+- Practical Facebook/Instagram or email marketing for their business
+- Simple website-owner maintenance advice, not developer implementation
+
+A WordPress or WooCommerce mention is not enough. If the main value is for a developer, omit it. A plugin or theme may be mentioned only as part of a plain-English owner warning or maintenance action; never turn a release, tutorial, comparison, or developer reference into a post.
 
 IMPORTANT RULES:
-- When in doubt, OMIT — never pad the feed with off-topic content.
+- When in doubt, OMIT — never pad the feed with technical or off-topic content.
+- The post must make the practical business-owner benefit clear.
 - Do NOT fabricate buying or owning products mentioned in the article.
 - Do NOT fabricate client work, client stories, or personal experience.
 - Never use "I've found that", "I've just", "As a web developer", "One thing I
@@ -703,13 +726,8 @@ def insert(cid, pid, msg, link):
         # Allowlist: URLs that are demonstrably relevant to PDH's WP/Woo
         # clients despite living on a "noisy" domain. Matched as substrings.
         PDH_URL_ALLOW = (
-            "woocommerce.com/posts", "developer.woocommerce.com",
-            "wordpress.org/news", "developer.wordpress.org",
-            # SitePoint WooCommerce-relevant tutorial pages.
-            "sitepoint.com/wp-", "sitepoint.com/wordpress",
-            "sitepoint.com/woocommerce", "sitepoint.com/divi",
-            "sitepoint.com/elementor", "sitepoint.com/product-image",
-            "sitepoint.com/image-background",
+            "woocommerce.com/posts",
+            "wordpress.org/news",
         )
         # Dev-tutorial domains: blocked unless URL path is explicitly WP/Woo.
         DEV_TUTORIAL_DOMAINS = ("sitepoint.com", "freecodecamp.org")
