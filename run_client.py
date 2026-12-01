@@ -13,13 +13,17 @@ from urllib.parse import urlparse
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "dashboard.db")
 GRAPH_URL = "https://graph.facebook.com/v18.0"
+# Three posts/day × 30 days gives a practical duplicate-avoidance horizon.
+RECENT_POST_HISTORY_LIMIT = 90
 
 # Import personality engine
 sys.path.insert(0, BASE_DIR)
 from personality import (
-    pick_content_weighted, check_content_safety, get_content_for_personality
+    pick_content_weighted, check_content_safety, get_content_for_personality,
+    get_content_weights, exclude_recent_content
 )
 from database import get_client, get_recent_posts, log_post, log_post_attempt, log_twitter_post, get_content_pools, get_personality, record_post_metrics, get_db
+from post_lock import PostAlreadyInProgress, PostLockUnavailable, client_post_lock
 import re as _re_module
 
 # xurl path for Twitter/X posting
@@ -78,6 +82,10 @@ def cleanup_post_text(text, strip_emojis=True):
     if not text:
         return ""
     result = text
+    # Some sources (LLM output, JSON/API payloads, escaped templates) contain
+    # literal "\n" / "\r\n" sequences instead of real control characters.
+    # Facebook would print those as text, so normalise them to real line breaks.
+    result = result.replace('\\r\\n', '\n').replace('\\n', '\n').replace('\\r', '\n')
     if strip_emojis:
         # Strip emoji characters
         emoji_pattern = _re_module.compile(
@@ -347,22 +355,36 @@ def calc_engagement_boost(client_id, min_posts=5):
 
 
 def pick_client_content(client_id, personality_id, recent_messages=None):
-    """Pick content for a client using their pool or personality defaults."""
+    """Select fresh client content or a weighted personality template.
+
+    Returns None when every eligible candidate appears in recent history; this
+    is the fail-closed signal that prevents a duplicate publication.
+    """
     # Try client-specific pool first
     client_pools = get_content_pools(client_id=client_id)
     if client_pools and len(client_pools) >= 3:
         pool = [dict(p) for p in client_pools]
-        if recent_messages:
-            available = [p for p in pool if p.get("message", "") not in recent_messages]
-            if available:
-                pool = available
+        pool = exclude_recent_content(pool, recent_messages)
+        if not pool:
+            return None
 
-        # Prioritise blog_article content — post those first before other content
-        blog_articles = [p for p in pool if p.get("content_type") == "blog_article"]
-        if blog_articles:
-            chosen = random.choice(blog_articles)
-        else:
+        # Weighted selection by content TYPE, respecting the personality's
+        # time-of-day mix and engagement boost, instead of hard-prioritising
+        # blog_article. Pick a type by weight, then a random item of that type,
+        # so a single over-represented type can't drown the rest of the pool.
+        boost = calc_engagement_boost(client_id)
+        weights = get_content_weights(personality_id, engagement_boost=boost)
+        weights.setdefault("blog_article", 15)  # curated links: present but minority
+        present = {p.get("content_type", "general") for p in pool}
+        type_weights = {t: w for t, w in weights.items() if t in present}
+        for t in present:
+            type_weights.setdefault(t, 10)
+        if sum(type_weights.values()) <= 0:
             chosen = random.choice(pool)
+        else:
+            ctype = random.choices(list(type_weights), weights=list(type_weights.values()))[0]
+            candidates = [p for p in pool if p.get("content_type", "general") == ctype]
+            chosen = random.choice(candidates or pool)
 
         chosen["type"] = chosen.get("content_type", "general")
         return chosen
@@ -375,12 +397,52 @@ def pick_client_content(client_id, personality_id, recent_messages=None):
 
 
 def do_post(client_id, post_type="auto"):
-    """Post to a client's Facebook page using personality-matched content.
-    
-    post_type controls the visual format:
-      "auto"   - rotate between image and video based on weights
-      "image"  - branded Tron-style image (default)
-      "video"  - Hyperframes video generated from website content
+    """Run one post attempt under an exclusive per-client process lock."""
+    if isinstance(client_id, bool) or not isinstance(client_id, int) or client_id < 1:
+        reason = "Invalid posting lock request: Client id must be a positive integer"
+        log_post_attempt(client_id, post_type, "failure", reason)
+        return None
+    try:
+        with client_post_lock(client_id) as acquired:
+            if not acquired:
+                reason = "Another post attempt for this client is already in progress"
+                print(f"[Client {client_id}] {reason}; skipping")
+                log_post_attempt(client_id, post_type, "skipped", reason)
+                raise PostAlreadyInProgress(reason)
+            return _do_post_locked(client_id, post_type)
+    except PostLockUnavailable as error:
+        reason = f"Secure posting lock unavailable: {error}"
+        print(f"[Client {client_id}] {reason}; skipping")
+        log_post_attempt(client_id, post_type, "failure", reason)
+        raise
+
+
+def do_video_post(client_id, dry_run=False):
+    """Run the separate video publisher under the same per-client lock."""
+    from video_gen import generate_video_for_client
+
+    if dry_run:
+        return generate_video_for_client(client_id, dry_run=True)
+    if isinstance(client_id, bool) or not isinstance(client_id, int) or client_id < 1:
+        return None, None, "Client id must be a positive integer"
+    try:
+        with client_post_lock(client_id) as acquired:
+            if not acquired:
+                reason = "Another post attempt for this client is already in progress"
+                log_post_attempt(client_id, "video", "skipped", reason)
+                raise PostAlreadyInProgress(reason)
+            return generate_video_for_client(client_id, dry_run=False)
+    except PostLockUnavailable as error:
+        log_post_attempt(client_id, "video", "failure", f"Secure posting lock unavailable: {error}")
+        raise
+
+
+def _do_post_locked(client_id, post_type="auto"):
+    """Post to Facebook while `do_post` holds the client's exclusive lock.
+
+    Content selection and the recent-history check stay inside the lock so a
+    second process cannot select the same candidate before the first is logged.
+    `post_type` selects auto/image/video formatting for the existing publisher.
     """
     client = get_client(client_id)
     if not client:
@@ -423,8 +485,9 @@ def do_post(client_id, post_type="auto"):
             print(f"[{client['name']}] Video generation error: {e} — falling back to image")
             post_type = "image"
 
-    # Get recent posts to avoid repeats
-    recent = get_recent_posts(client_id, 15)
+    # Keep a month of history at the configured three-posts/day cadence so the
+    # finite built-in library cannot cycle back after only five days.
+    recent = get_recent_posts(client_id, RECENT_POST_HISTORY_LIMIT)
     recent_msgs = [p["message"] for p in recent]
 
     # Safety check before posting — GLOBAL filter, applies to ALL clients and personalities
@@ -433,6 +496,10 @@ def do_post(client_id, post_type="auto"):
     chosen_content = None
     for attempt in range(5):
         content = pick_client_content(client_id, personality_id, recent_msgs)
+        if content is None:
+            print(f"[{client['name']}] No unused content remains in the recent-history window; skipping post")
+            log_post_attempt(client_id, post_type, "skipped", "No fresh content in recent-history window")
+            return None
         candidate = content["message"]
         if content.get("hashtags"):
             candidate += f"\n\n{content['hashtags']}"
@@ -995,13 +1062,18 @@ if __name__ == "__main__":
             post_type = "video"
         else:
             post_type = "auto"  # rotate by default
-        result = do_post(cid, post_type=post_type)
+        try:
+            result = do_post(cid, post_type=post_type)
+        except (PostAlreadyInProgress, PostLockUnavailable):
+            sys.exit(2)
         sys.exit(0 if result else 1)
     elif cmd == "check_replies":
         do_check_replies(cid)
     elif cmd == "video_post":
-        from video_gen import generate_video_for_client
-        video_path, video_id, err = generate_video_for_client(cid)
+        try:
+            video_path, video_id, err = do_video_post(cid)
+        except (PostAlreadyInProgress, PostLockUnavailable):
+            sys.exit(2)
         if err:
             print(f"Video post failed: {err}")
             sys.exit(1)

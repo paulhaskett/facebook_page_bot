@@ -50,6 +50,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .btn-small{padding:6px 12px;font-size:0.8em}
 .btn-group{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .posts-list{max-height:400px;overflow-y:auto}
+.trend-candidate-list{display:grid;gap:10px;margin-top:12px}
+.trend-candidate{background:#1a1a2e;border:1px solid #0f3460;border-radius:8px;padding:12px}
+.trend-candidate h4{color:#e0e0e0;margin:0 0 6px;text-transform:none;letter-spacing:0;font-size:0.95em}
+.trend-candidate .trend-meta{font-size:0.75em;color:#888;line-height:1.5;margin-bottom:6px}
+.trend-candidate .trend-note{font-size:0.8em;color:#aaa;line-height:1.4;margin-top:6px}
+.trend-candidate .trend-sources{font-size:0.75em;margin-top:6px}
+.trend-candidate .trend-sources a{color:#5dade2;margin-right:8px}
+.trend-fit{color:#52b788;font-weight:600}
+.trend-context{color:#999;font-weight:600}
+.trend-review-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.trend-review-state{display:inline-block;color:#d6d6d6;font-size:0.8em;padding:5px 0}
 .post-item{background:#1a1a2e;border-radius:8px;padding:12px;margin-bottom:8px;border:1px solid #0f3460}
 .post-item .meta{display:flex;justify-content:space-between;font-size:0.75em;color:#888;margin-bottom:6px}
 .post-item .meta .type{text-transform:uppercase;padding:2px 6px;border-radius:3px;font-weight:600}
@@ -647,6 +658,16 @@ function renderClientDetail() {
       </div>
     </div>
 
+    ${c.id === 1 ? `
+    <div class="card" id="trendResearchCard">
+      <h3>🔎 Trend research — review only</h3>
+      <p style="font-size:0.82em;color:#888">UK search trends are leads, not Facebook engagement predictions. Only potential PDH fits can be approved for drafting; context-only items stay non-actionable. Approval does not create or publish a post.</p>
+      <div id="trend-candidates-${c.id}" class="trend-candidate-list">
+        <div class="empty-state" style="padding:18px">Loading trend research…</div>
+      </div>
+    </div>
+    ` : ''}
+
     <div class="card">
       <h3>⚙️ Settings</h3>
       <div class="form-row">
@@ -897,6 +918,7 @@ function renderClientDetail() {
 
   loadClientStats(c.id);
   loadClientPosts(c.id);
+  if (c.id === 1) loadTrendCandidates(c.id);
 }
 
 function showEditPersonality(clientId) {
@@ -1128,6 +1150,124 @@ function loadClientPosts(id) {
   });
 }
 
+/** Format stored ISO timestamps for the viewer's local time zone. */
+function formatTrendTimestamp(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Date unavailable' : date.toLocaleString();
+}
+
+/** Load and render PDH trend candidates and their separate review state. */
+function loadTrendCandidates(clientId) {
+  const numericClientId = Number(clientId);
+  if (!Number.isInteger(numericClientId) || numericClientId < 1) return;
+  const elementId = `trend-candidates-${numericClientId}`;
+  const container = document.getElementById(elementId);
+  if (!container) return;
+
+  fetch(`/api/clients/${numericClientId}/trend-candidates?limit=30`, {
+    headers: {'Accept': 'application/json'}
+  })
+  .then(response => {
+    if (!response.ok) throw new Error('Trend research is unavailable');
+    return response.json();
+  })
+  .then(data => {
+    const target = document.getElementById(elementId);
+    if (!target) return;
+    if (!Array.isArray(data.items) || data.items.length === 0) {
+      target.innerHTML = '<div class="empty-state" style="padding:18px">No saved UK trend items yet. The daily n8n digest will appear here after its next run.</div>';
+      return;
+    }
+
+    target.innerHTML = data.items.map(item => {
+      const potentialFit = item.relevance_status === 'potential_fit_needs_review';
+      const statusLabel = potentialFit ? 'Potential audience fit — human review required' : 'Context only — not a post suggestion';
+      const reviewState = String(item.review_state || 'pending_review');
+      const reviewLabels = {
+        pending_review: 'Awaiting human decision',
+        selected_for_drafting: 'Approved for drafting — no draft or post has been created',
+        dismissed: 'Rejected',
+        context_only: 'Context only — not actionable'
+      };
+      const candidateId = Number(item.id);
+      const safeCandidateId = Number.isInteger(candidateId) && candidateId > 0 ? candidateId : null;
+      const matchTerms = Array.isArray(item.matched_terms) ? item.matched_terms : [];
+      const stories = Array.isArray(item.news_context) ? item.news_context : [];
+      const storyLinks = stories.map(story => {
+        const url = normalizeHttpsUrl(story.url);
+        const label = story.title || story.source || 'Related report';
+        if (!url) return '';
+        return `<a href="${escapeHtmlAttribute(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+      }).filter(Boolean).join('');
+
+      let reviewControls = '<div class="trend-review-controls"><span class="trend-review-state">Context-only trends cannot be approved or rejected.</span></div>';
+      if (potentialFit && safeCandidateId && reviewState === 'pending_review') {
+        reviewControls = `
+          <div class="trend-review-controls">
+            <button class="btn btn-success btn-small" onclick="reviewTrendCandidate(${numericClientId}, ${safeCandidateId}, 'approve')">Approve for drafting</button>
+            <button class="btn btn-danger btn-small" onclick="reviewTrendCandidate(${numericClientId}, ${safeCandidateId}, 'reject')">Reject</button>
+          </div>`;
+      } else if (potentialFit && safeCandidateId && ['selected_for_drafting', 'dismissed', 'context_only'].includes(reviewState)) {
+        reviewControls = `
+          <div class="trend-review-controls">
+            <button class="btn btn-secondary btn-small" onclick="reviewTrendCandidate(${numericClientId}, ${safeCandidateId}, 'reopen')">Reopen review</button>
+          </div>`;
+      }
+
+      const auditLabel = item.reviewed_at
+        ? `<br>Last review action: ${escapeHtml(item.reviewed_by || 'unknown')} · ${escapeHtml(formatTrendTimestamp(item.reviewed_at))}`
+        : '';
+      return `
+        <article class="trend-candidate">
+          <h4>${escapeHtml(item.topic)}</h4>
+          <div class="trend-meta">
+            <span class="${potentialFit ? 'trend-fit' : 'trend-context'}">${statusLabel}</span><br>
+            Search signal: ${escapeHtml(item.approximate_search_interest || 'not provided')} · Last seen: ${escapeHtml(formatTrendTimestamp(item.last_seen_at))} · Seen ${Number(item.seen_count) || 1} time(s)<br>
+            ${matchTerms.length ? `Matched terms: ${escapeHtml(matchTerms.join(', '))}<br>` : ''}
+            Source: ${escapeHtml(item.source || 'Unknown')} · Review state: ${escapeHtml(reviewLabels[reviewState] || 'Unknown')}${auditLabel}
+          </div>
+          <div class="trend-note">${escapeHtml(item.editorial_note || 'Human review required; do not publish automatically.')}</div>
+          ${storyLinks ? `<div class="trend-sources">Related reporting: ${storyLinks}</div>` : ''}
+          ${reviewControls}
+        </article>
+      `;
+    }).join('');
+  })
+  .catch(() => {
+    const target = document.getElementById(elementId);
+    if (target) target.innerHTML = '<div class="empty-state" style="padding:18px">Trend research is temporarily unavailable. This is not the same as having no trends.</div>';
+  });
+}
+
+/** Save an editorial decision only; approval never creates or publishes content. */
+async function reviewTrendCandidate(clientId, candidateId, decision) {
+  const allowedDecisions = ['approve', 'reject', 'reopen'];
+  const numericClientId = Number(clientId);
+  const numericCandidateId = Number(candidateId);
+  if (!Number.isInteger(numericClientId) || numericClientId < 1 ||
+      !Number.isInteger(numericCandidateId) || numericCandidateId < 1 ||
+      !allowedDecisions.includes(decision)) return;
+
+  if (decision === 'approve' && !window.confirm('Approve this potential fit for drafting? This will not create or publish a post.')) return;
+  if (decision === 'reject' && !window.confirm('Reject this potential fit? No post will be created or published.')) return;
+
+  try {
+    const response = await fetch(
+      `/api/clients/${numericClientId}/trend-candidates/${numericCandidateId}/review`,
+      {
+        method: 'POST',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+        body: JSON.stringify({decision})
+      }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Review decision was not saved');
+    loadTrendCandidates(numericClientId);
+  } catch (error) {
+    alert(error.message || 'Review decision was not saved');
+  }
+}
+
 function showAddClient() { document.getElementById('addModal').style.display = 'flex'; }
 function hideModal(id) { document.getElementById(id).style.display = 'none'; }
 
@@ -1350,6 +1490,46 @@ function escapeHtml(s) {
   d.textContent = s || '';
   return d.innerHTML;
 }
+
+/** Escape all delimiter characters before inserting a value into an HTML attribute. */
+function escapeHtmlAttribute(value) {
+  const replacements = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+  return String(value || '').replace(/[&<>"']/g, character => replacements[character]);
+}
+
+/** Accept only absolute HTTPS links and canonicalize quotes/whitespace via URL.href. */
+function normalizeHttpsUrl(value) {
+  let url;
+  try { url = new URL(String(value || '')); } catch (_error) { return ''; }
+  return url.protocol === 'https:' && url.hostname ? url.href : '';
+}
+
+// Add the non-simple same-origin header required by the server's CSRF guard.
+// Cross-origin forms cannot set this header, and the server also checks Origin.
+(function installMutationCsrfHeader() {
+  const originalFetch = window.fetch.bind(window);
+  window.fetch = function(input, init = {}) {
+    const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+    const requestUrl = isRequest ? input.url : String(input);
+    const method = String(init.method || (isRequest ? input.method : 'GET')).toUpperCase();
+    let target;
+    try {
+      target = new URL(requestUrl, window.location.href);
+    } catch (_error) {
+      return originalFetch(input, init);
+    }
+    if (target.origin !== window.location.origin || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init.headers || (isRequest ? input.headers : undefined));
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+    return originalFetch(input, {
+      ...init,
+      headers,
+      credentials: init.credentials || 'same-origin'
+    });
+  };
+})();
 
 // Initial load
 loadClients();

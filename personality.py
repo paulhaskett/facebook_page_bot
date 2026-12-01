@@ -240,7 +240,7 @@ PERSONALITY_CONTENT = {
             {"message": "If you have ever hired a web developer and then been left with half a finished site and no way to access anything... you are not alone.\n\nIt happens more than it should. Deposits paid, work started, then radio silence. No access to the domain, no access to the hosting, nothing.\n\nIf that has happened to you, get in touch. We can help sort out the mess and make sure you end up with full control of your own website.\n\nYou should always have access to your own domain and hosting. Full stop.", "type": "story"},
 
             {'message': 'Word of mouth is powerful. Most successful businesses will tell you it was their primary source of new customers for years.\n\nBut here is the thing: you cannot control it, you cannot scale it, and you cannot depend on it entirely.\n\nA strong online presence captures the demand that word of mouth creates — and catches the people that word of mouth never reaches.\n\nThe best strategy? Both working together.', 'type': 'story'},
-            {'message': "If your previous web developer disappeared and left you with no access to your own site or domain, you are not alone.\\n\\nIt happens more often than it should. And it is a horrible position to be in.\\n\\nIf that is you, get in touch. We can help recover access, finish the build, and make sure the whole thing is properly yours this time.\\n\\nYou should always own your domain and have full access to your hosting.", 'type': 'story'}],
+            {'message': "If your previous web developer disappeared and left you with no access to your own site or domain, you are not alone.\n\nIt happens more often than it should. And it is a horrible position to be in.\n\nIf that is you, get in touch. We can help recover access, finish the build, and make sure the whole thing is properly yours this time.\n\nYou should always own your domain and have full access to your hosting.", 'type': 'story'}],
         "promo": [
             {"message": "If you're a small business and your website isn't bringing in enquiries, it's probably not doing its job.\n\nWe work with UK businesses to get their websites actually working for them — not just looking nice, but genuinely bringing in customers.\n\nNo big agency prices. No jargon. Just a website that does what it's supposed to.\n\nDrop us a message if you want an honest opinion on what you've got.", "type": "promo"},
             {"message": "Noticed your website isn't showing up on Google?\n\nYou're not alone. Most small business websites have basic SEO issues that are easy to fix but make a huge difference.\n\nWe offer a free website review — no obligation, no hard sell. Just an honest assessment of what's working and what isn't.\n\nDrop us a message to book yours.", "type": "promo"},
@@ -423,18 +423,42 @@ def get_content_for_personality(personality_id, content_type=None):
     return all_content
 
 
+def _normalise_post_message(message):
+    """Build a comparison key without changing the published message text."""
+    if not isinstance(message, str):
+        return ""
+    return " ".join(message.split()).casefold()
+
+
+def exclude_recent_content(content_items, recent_messages=None):
+    """Return non-empty candidates absent from recent normalized history.
+
+    A strict empty result is intentional: callers should skip publishing rather
+    than recycle a recent message when a finite content library is exhausted.
+    """
+    recent_keys = {
+        _normalise_post_message(message)
+        for message in (recent_messages or [])
+        if _normalise_post_message(message)
+    }
+    fresh_items = []
+    for item in content_items:
+        message_key = _normalise_post_message(item.get("message"))
+        if message_key and message_key not in recent_keys:
+            fresh_items.append(item)
+    return fresh_items
+
+
 def pick_content(personality_id, content_type=None, recent_messages=None):
-    """Pick content from personality pool, avoiding recent repeats."""
+    """Pick an unused template; return None when the selected pool is exhausted."""
     pool = get_content_for_personality(personality_id, content_type)
     if not pool:
         pool = get_content_for_personality(2)  # fallback to friendly
 
-    if recent_messages:
-        available = [p for p in pool if p["message"] not in recent_messages]
-        if available:
-            pool = available
-
-    return random.choice(pool)
+    available = exclude_recent_content(pool, recent_messages)
+    if not available:
+        return None
+    return random.choice(available)
 
 
 def get_time_slot():
@@ -494,17 +518,20 @@ def get_content_weights(personality_id, time_slot=None, engagement_boost=None):
 
 
 def pick_content_weighted(personality_id, recent_messages=None, engagement_boost=None):
-    """Pick content using personality + time-based weights.
+    """Select a weighted template, or return None when no fresh choice exists.
 
     Args:
-        personality_id: Personality ID (1-6)
-        recent_messages: List of recent messages to avoid repeats
-        engagement_boost: dict of {content_type: multiplier} from recent likes
+        personality_id: Personality ID (1-6).
+        recent_messages: Previously published text to exclude, normalized for comparison.
+        engagement_boost: Optional {content_type: multiplier} from measured likes.
+
+    Returning None when the finite library is exhausted prevents repeat posts;
+    callers must treat that as a skipped post, not as a cue to reuse old content.
     """
     slot = get_time_slot()
     weights = get_content_weights(personality_id, slot, engagement_boost)
 
-    # Build weighted pool
+    # Build a weighted pool so category preferences affect selection probability.
     pool = []
     for ctype, weight in weights.items():
         content = get_content_for_personality(personality_id, ctype)
@@ -513,10 +540,7 @@ def pick_content_weighted(personality_id, recent_messages=None, engagement_boost
             item_copy["type"] = ctype
             pool.extend([item_copy] * weight)
 
-    # Avoid recent repeats
-    if recent_messages:
-        available = [p for p in pool if p["message"] not in recent_messages]
-        if available:
-            pool = available
-
-    return random.choice(pool)
+    available = exclude_recent_content(pool, recent_messages)
+    if not available:
+        return None
+    return random.choice(available)

@@ -143,16 +143,19 @@ c.execute(f"SELECT * FROM clients WHERE id = {client_id}")
 These columns contain sensitive data and must never be logged:
 - `page_token`
 - `user_token`
-- `ai_api_key` (when implemented)
+- `ai_api_key` (encrypted at rest with Fernet; key from `FB_ENCRYPT_KEY`)
 
 ---
 
 ## 6. Network Security
 
 ### Dashboard
-- Bind to 0.0.0.0 for LAN access only
-- NO port forwarding to internet
-- Consider adding HTTP Basic Auth for dashboard access
+- Dashboard Basic Auth is active for loopback/SSH tunnels and the pinned HTTPS reverse proxy at `192.168.0.9` for host `fb-page-bot.haskhomelab.duckdns.org`; forwarded HTTPS and exact host are required.
+- All browser mutations require same-origin `Origin` and `X-Requested-With`; trend review POSTs only change editorial state, are excluded from the n8n machine-key allowlist, and never publish.
+- `/health` is the only unauthenticated status route and returns no private data.
+- TLS terminates at the Nginx proxy; the proxy-to-app hop is HTTP on the trusted LAN. Use upstream TLS too if that LAN hop must be encrypted.
+- The password hash is configured with private permissions. Machine `/api/clients` returns only id/name/active/paused; scheduled post/video routes require an active, unpaused client.
+- Scheduled, manual, and direct video publishing paths use an owner-private per-client OS lock; contention returns a conflict/skip, and unsafe lock storage fails closed before Facebook requests. This prevents overlapping local attempts, not ambiguous network delivery: if Graph API may have accepted a post but the response was lost, reconcile the Page before retrying.
 
 ### Facebook API
 - All calls use HTTPS
@@ -201,7 +204,8 @@ except Exception as e:
 | OpenRouter API Key | `/opt/data/.env` | Global fallback |
 | Client AI API Keys | `clients` table (encrypted) | Per-client, encrypted |
 | Facebook Page Tokens | `clients` table | Database, not env |
-| Dashboard auth | (Not yet implemented) | Planned |
+| Trend digest ingestion key | `/home/pi/.hermes/fb-page-manager-trend-ingest.key` (0600) and encrypted n8n credential | Machine access: `/api/clients` returns only id/name/active/paused; scheduled post/video routes require active and unpaused client; trend-ingest route. Never place in workflow code or logs |
+| Dashboard Basic Auth | `/home/pi/.hermes/fb-page-manager-dashboard-auth.json` (0600; configured) | Contains username and password hash only; password entered locally via `scripts/set_dashboard_password.py` |
 
 ### .env File Structure
 ```

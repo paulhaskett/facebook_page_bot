@@ -4,7 +4,7 @@ All API calls use HTTPS with certificate validation.
 Input sanitisation on all user inputs.
 DNS resolution pinned to known Facebook IPs as extra protection.
 """
-from flask import Flask, request, jsonify, send_from_directory, Response
+from flask import Flask, request, jsonify, send_from_directory, Response, g, current_app
 import requests
 import random
 import json
@@ -24,10 +24,22 @@ from database import (
     get_follower_history, get_recent_post_metrics, get_all_clients
 )
 from personality import check_content_safety
+from dashboard_auth import (
+    DEFAULT_MACHINE_KEY_FILE, DEFAULT_PASSWORD_CONFIG_FILE,
+    DEFAULT_TRUSTED_PROXY_IPS, DEFAULT_DASHBOARD_ALLOWED_HOSTS,
+    install_dashboard_auth, machine_client_is_publishable, project_machine_clients
+)
+from trend_candidate_routes import trend_candidates_bp
+from trend_candidate_store import ensure_trend_candidate_table
+from post_lock import PostAlreadyInProgress, PostLockUnavailable, client_post_lock
 
 # Import the optimised posting logic from run_client
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run_client import do_post as client_do_post, do_check_replies as client_do_check_replies
+from run_client import (
+    do_post as client_do_post,
+    do_video_post as client_do_video_post,
+    do_check_replies as client_do_check_replies,
+)
 
 # Facebook App credentials for token exchange
 FB_APP_ID = "1615665880151707"
@@ -97,6 +109,13 @@ def sanitise_page_id(page_id):
     if not cleaned:
         raise SecurityError("Page ID contains no numeric characters")
     return cleaned
+
+
+def normalise_line_breaks(text):
+    """Turn literal \\n / \\r\\n escape sequences into real newlines."""
+    if not isinstance(text, str):
+        return text
+    return text.replace('\\r\\n', '\n').replace('\\n', '\n').replace('\\r', '\n')
 
 
 def sanitise_text(text, field_name="text"):
@@ -201,6 +220,13 @@ app = Flask(__name__, static_folder="static")
 # Security: Flask configuration
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024  # 16KB max request size
 app.config['JSON_AS_ASCII'] = False
+app.config['DASHBOARD_AUTH_FILE'] = str(DEFAULT_PASSWORD_CONFIG_FILE)
+app.config['MACHINE_API_KEY_FILE'] = str(DEFAULT_MACHINE_KEY_FILE)
+app.config['TREND_INGEST_KEY_FILE'] = str(DEFAULT_MACHINE_KEY_FILE)
+app.config['DASHBOARD_TRUSTED_PROXY_IPS'] = DEFAULT_TRUSTED_PROXY_IPS
+app.config['DASHBOARD_ALLOWED_HOSTS'] = DEFAULT_DASHBOARD_ALLOWED_HOSTS
+app.register_blueprint(trend_candidates_bp)
+install_dashboard_auth(app)
 
 # Security: Add security headers to all responses
 @app.after_request
@@ -214,6 +240,7 @@ def add_security_headers(response):
     return response
 
 init_db()
+ensure_trend_candidate_table()
 
 
 def exchange_token(short_lived_token):
@@ -294,6 +321,12 @@ def check_token_health(token):
 
 # ---- API Routes ----
 
+@app.route("/health", methods=["GET"])
+def api_health():
+    """Expose a minimal unauthenticated liveness check for the local watchdog."""
+    return jsonify({"status": "ok"})
+
+
 @app.route("/")
 def index():
     return send_from_directory("static", "index.html")
@@ -301,7 +334,10 @@ def index():
 
 @app.route("/api/clients", methods=["GET"])
 def api_clients():
-    return jsonify(get_clients())
+    clients = get_clients()
+    if getattr(g, "dashboard_auth_mode", None) == "machine":
+        clients = project_machine_clients(clients)
+    return jsonify(clients)
 
 
 @app.route("/api/exchange-token", methods=["POST"])
@@ -534,9 +570,24 @@ def api_toggle_pause(client_id):
     return jsonify({"paused": paused})
 
 
+def _machine_publish_allowed(client_id):
+    """Restrict n8n publish actions to clients currently active and unpaused."""
+    if getattr(g, "dashboard_auth_mode", None) != "machine":
+        return True
+    return machine_client_is_publishable(get_client(client_id))
+
+
 @app.route("/api/clients/<int:client_id>/post", methods=["POST"])
 def api_post_now(client_id):
-    post_id = client_do_post(client_id)
+    if not _machine_publish_allowed(client_id):
+        return jsonify({"error": "Scheduled automation may post only to active, unpaused clients."}), 403
+    try:
+        post_id = client_do_post(client_id)
+    except PostAlreadyInProgress as error:
+        return jsonify({"error": str(error), "code": "post_in_progress"}), 409
+    except PostLockUnavailable:
+        current_app.logger.exception("Secure post lock unavailable")
+        return jsonify({"error": "Posting is temporarily disabled by the safety lock"}), 503
     if post_id:
         return jsonify({"status": "posted", "post_id": post_id})
     return jsonify({"error": "Post failed — check client token and status"}), 400
@@ -545,9 +596,16 @@ def api_post_now(client_id):
 @app.route("/api/clients/<int:client_id>/generate-video", methods=["POST"])
 def api_generate_video(client_id):
     """Generate a Hyperframes video from client website and post to FB."""
-    from video_gen import generate_video_for_client
+    if not _machine_publish_allowed(client_id):
+        return jsonify({"error": "Scheduled automation may publish only to active, unpaused clients."}), 403
     dry_run = request.args.get("dry_run", "0") == "1"
-    video_path, video_id, err = generate_video_for_client(client_id, dry_run=dry_run)
+    try:
+        video_path, video_id, err = client_do_video_post(client_id, dry_run=dry_run)
+    except PostAlreadyInProgress as error:
+        return jsonify({"error": str(error), "code": "post_in_progress"}), 409
+    except PostLockUnavailable:
+        current_app.logger.exception("Secure video post lock unavailable")
+        return jsonify({"error": "Video publishing is temporarily disabled by the safety lock"}), 503
     if err:
         return jsonify({"error": err, "video_path": video_path}), 400
     result = {"status": "ok", "video_path": video_path}
@@ -919,9 +977,9 @@ def api_content_pools():
 def api_add_content_pool():
     data = request.json
     name = sanitise_text(data.get("name", ""), "name")
-    message = sanitise_text(data.get("message", ""), "message")
+    message = normalise_line_breaks(sanitise_text(data.get("message", ""), "message"))
     hashtags = sanitise_text(data.get("hashtags", ""), "hashtags")
-    link_comment = sanitise_text(data.get("link_comment", ""), "link_comment")
+    link_comment = normalise_line_breaks(sanitise_text(data.get("link_comment", ""), "link_comment"))
 
     # Safety check
     full_message = message
@@ -979,7 +1037,7 @@ def api_post_manual(client_id):
 
     # Sanitise
     try:
-        message = sanitise_text(message, "message")
+        message = normalise_line_breaks(sanitise_text(message, "message"))
     except SecurityError as e:
         return jsonify({"error": str(e)}), 400
 
@@ -995,16 +1053,22 @@ def api_post_manual(client_id):
         return jsonify({"error": "Client is paused or inactive"}), 400
 
     try:
-        resp = secure_facebook_request(
-            'POST',
-            f"{GRAPH_URL}/{client['page_id']}/feed",
-            params={"access_token": client["page_token"], "message": message}
-        )
-        result = resp.json()
-        if "id" in result:
-            log_post(client_id, result["id"], message, "manual")
-            return jsonify({"status": "posted", "post_id": result["id"]})
-        return jsonify({"error": result}), 400
+        with client_post_lock(client_id) as acquired:
+            if not acquired:
+                return jsonify({"error": "Another post attempt is already in progress", "code": "post_in_progress"}), 409
+            resp = secure_facebook_request(
+                'POST',
+                f"{GRAPH_URL}/{client['page_id']}/feed",
+                params={"access_token": client["page_token"], "message": message}
+            )
+            result = resp.json()
+            if "id" in result:
+                log_post(client_id, result["id"], message, "manual")
+                return jsonify({"status": "posted", "post_id": result["id"]})
+            return jsonify({"error": result}), 400
+    except PostLockUnavailable:
+        current_app.logger.exception("Secure manual-post lock unavailable")
+        return jsonify({"error": "Manual publishing is temporarily disabled by the safety lock"}), 503
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 

@@ -36,6 +36,7 @@ or air taxis.
 """
 
 import sqlite3, os, sys, json, subprocess, re, requests
+from dataclasses import dataclass
 from datetime import datetime
 
 BASE_DIR = "/projects/fb-page-manager"
@@ -514,41 +515,61 @@ BATCH_SIZE = 3  # Strict PDH budget: one small batch per daily run
 MAX_PDH_ARTICLES_PER_RUN = 3
 
 
-def is_pdh_wordpress_woocommerce_article(art):
-    """Return True for owner-facing website and online-business advice only.
+PDH_OWNER_TOPIC_TERMS = (
+    "monitor", "site health", "site-health", "uptime", "ssl",
+    "domain expiry", "domain expiration", "website maintenance",
+    "site maintenance", "maintenance", "backup", "backups", "security scan",
+    "privacy", "gdpr", "accessibility", "accessible", "page speed", "site speed",
+    "slow website", "website cost", "website price", "online presence",
+    "abandoned checkout", "checkout", "payments", "payment gateway",
+    "product page", "buyer persona", "customer segment", "conversion",
+    "shipping", "enquiry", "enquiries", "sales", "orders", "bookings", "local search",
+    "local seo", "local visibility",
+)
 
-    The platform mention is not enough: a small-business or website-owner
-    benefit must be clear, and developer/plugin/theme implementation content is
-    rejected before the article can consume an LLM call.
+
+def is_pdh_wordpress_woocommerce_article(art):
+    """Return True when article content names a practical owner-facing benefit.
+
+    Feed categories and URLs are weak platform clues only. They must not veto
+    useful owner-facing content or substitute for a concrete owner outcome.
     """
-    fields = [
+    content_fields = [
         art.get("title", ""),
-        " ".join(art.get("categories", []) or []),
-        art.get("blog", ""),
-        art.get("url", ""),
         art.get("summary", ""),
         art.get("description", ""),
     ]
-    text = " ".join(str(value) for value in fields if value).lower()
-    if not text:
+    semantic_text = " ".join(str(value) for value in content_fields if value).lower()
+    if not semantic_text:
         return False
 
+    # These are content-level signals, not taxonomy labels. Avoid broad words
+    # such as "plugin" or "developer": an owner-facing maintenance article may
+    # mention plugin updates or sit in a feed category named "Developers".
     rejected = (
         "ai startup", "ai funding", "venture capital", "electric vehicle",
         "air taxi", "crypto", "bitcoin", "nft", "gaming", "playstation",
         "iphone", "android phone", "app store drama", "social media trends",
-        "divi", "elegant themes", "elementor",
-        # Developer-oriented material is not suitable for the page audience.
-        "developer", "developers", "developer api", "api reference",
-        "plugin", "plugins", "theme framework", "theme development",
-        "block development", "custom block", "javascript", "typescript",
-        "frontend", "backend", "css", "html", "php", "cli", "sdk",
-        "code snippet", "source code", "release notes", "changelog",
+        "divi", "elegant themes", "elementor", "release candidate",
+        "release notes", "release celebration", "changelog",
+        "developer api", "developer documentation", "api reference",
+        "for developers", "plugin development", "plugin developers",
+        "theme framework", "theme development", "block development",
+        "custom block", "javascript", "typescript", "frontend", "backend",
+        "css", "html", "php", "cli", "sdk", "code snippet", "source code",
         "github", "repository", "unit test", "debugging",
     )
-    if any(term in text for term in rejected):
+    if any(term in semantic_text for term in rejected):
         return False
 
+    metadata_fields = [
+        " ".join(art.get("categories", []) or []),
+        art.get("blog", ""),
+        art.get("url", ""),
+    ]
+    platform_text = semantic_text + " " + " ".join(
+        str(value) for value in metadata_fields if value
+    ).lower()
     direct_terms = (
         "wordpress", "wordpress.org", "wordpress.com", "wpbeginner",
         "wptavern", "wpmu dev", "wpmudev", "wp mayor", "wpmayor",
@@ -557,40 +578,61 @@ def is_pdh_wordpress_woocommerce_article(art):
     )
     owner_context_terms = (
         "small business", "business owner", "website owner", "site owner",
-        "customers", "customer", "enquir", "sales", "orders", "bookings",
-        "online shop", "online store", "business website", "website visitors",
-        "local business",
+        "customers", "customer", "online shop", "online store",
+        "business website", "website visitors", "local business",
     )
-    owner_topic_terms = (
-        "abandoned checkout", "checkout", "payments", "payment gateway",
-        "product page", "enquir", "sales", "orders", "bookings",
-        "local search", "local seo", "local visibility",
-        "hosting", "domain", "backup", "backups", "privacy", "gdpr",
-        "accessibility", "page speed", "site speed", "slow website",
-        "website cost", "website price", "online presence",
-    )
-    has_owner_context = any(term in text for term in owner_context_terms)
-    has_owner_topic = any(term in text for term in owner_topic_terms)
-    has_platform_context = any(term in text for term in direct_terms)
-    return (
-        (has_platform_context and has_owner_topic)
-        or (has_owner_context and has_owner_topic)
-    )
+    has_owner_context = any(term in semantic_text for term in owner_context_terms)
+    has_owner_topic = any(term in semantic_text for term in PDH_OWNER_TOPIC_TERMS)
+    has_platform_context = any(term in platform_text for term in direct_terms)
+
+    # A platform or priority keyword alone is not enough; require an explicit
+    # practical topic in the article text before spending the LLM review budget.
+    return has_owner_topic and (has_platform_context or has_owner_context)
+
+
+def pdh_article_relevance_score(article):
+    """Rank eligible PDH articles by owner-actionable topics, then keyword tier."""
+    content = " ".join(str(article.get(field, "")) for field in
+                        ("title", "summary", "description")).lower()
+    topic_hits = sum(term in content for term in PDH_OWNER_TOPIC_TERMS)
+    return topic_hits, article.get("_priority", 0)
 
 
 def select_pdh_articles_with_budget(articles):
-    """Filter and rank PDH articles before the single daily LLM call."""
+    """Return the three strongest owner-relevant items in stable order."""
     eligible = [
         article for article in articles
         if is_pdh_wordpress_woocommerce_article(article)
     ]
-    eligible.sort(key=lambda article: article.get("_priority", 0), reverse=True)
+    eligible.sort(key=pdh_article_relevance_score, reverse=True)
     return eligible[:MAX_PDH_ARTICLES_PER_RUN]
 
+@dataclass
+class BatchResult:
+    """Represent either a valid editorial decision or a retryable request failure."""
+    ok: bool
+    posts: list
+    reason: str = ""
+
+
+def mark_reviewed_articles_read(articles, result, read_article=None):
+    """Mark a batch read only after receiving a valid structured model response."""
+    if not result.ok:
+        return
+    if read_article is None:
+        read_article = bw
+    for article in articles:
+        read_article(["read", str(article["id"])])
+
+
 def llm_process_batch(articles, cname, key):
-    """Process a batch of articles in a single API call. Returns list of (article, post_text)."""
+    """Create candidate posts and distinguish valid rejection from API failure.
+
+    A successful empty ``posts`` list is a completed editorial decision; an
+    HTTP, provider, or parse error remains retryable and must not consume items.
+    """
     client_desc = CLIENT_CONTEXT.get(1 if cname == "PDH Web Development" else 2, cname)
-    
+
     # Build articles block for prompt
     parts = []
     for art in articles:
@@ -606,8 +648,15 @@ def llm_process_batch(articles, cname, key):
         else:
             note = ""
         block = f"--- Article {art['id']} ---\nTitle: {art.get('title','')}\n"
+        if art.get("summary"):
+            block += f"Summary: {art['summary']}\n"
+        if art.get("description"):
+            block += f"Description: {art['description']}\n"
         if art.get("categories"):
-            block += f"Categories: {', '.join(art['categories'])}\n"
+            block += (
+                "Feed categories (noisy metadata; not a reason to reject by itself): "
+                f"{', '.join(art['categories'])}\n"
+            )
         block += f"URL: {art.get('url','')}\nBlog: {art.get('blog','')}\nRelevance: {note}\n"
         parts.append(block)
     
@@ -615,7 +664,7 @@ def llm_process_batch(articles, cname, key):
 
 Below are {len(articles)} articles. For EACH one, decide whether PDH's CLIENTS would find it useful. PDH's clients are UK small-business owners and website owners who want more enquiries, sales, bookings, and customer trust — they are not software developers, plugin authors, tech investors, or AI researchers.
 
-DEFAULT IS TO REJECT. Only post if the article gives a practical, plain-English action or warning that helps an owner run or grow a business website or online shop.
+DEFAULT IS TO REJECT. Only post if the article gives a practical, plain-English action or warning that helps an owner run or grow a business website or online shop. Base the decision on the title and any summary/description provided. Feed categories and feed names are noisy metadata; do not reject an otherwise relevant article solely because a category says "Developers" or "Plugins".
 
 REJECT (use NOPE — omit from output) any article that is primarily about:
 - Plugin or theme releases, comparisons, installation guides, configuration, or development
@@ -667,31 +716,51 @@ If NO articles are useful, output: {{"posts": []}}"""
             "max_tokens": 2000,
             "temperature": 0.7,
         }, timeout=60)
+        if r.status_code >= 400:
+            reason = f"HTTP {r.status_code} from model provider"
+            print(f"  Batch API error: {reason}")
+            return BatchResult(ok=False, posts=[], reason=reason)
         data = r.json()
-        if "choices" not in data:
-            print(f"  Batch API error: {data.get('error', {}).get('message', str(data)[:200])}")
-            return []
+        if not isinstance(data, dict) or "choices" not in data:
+            reason = "provider response contained no choices"
+            print(f"  Batch API error: {reason}")
+            return BatchResult(ok=False, posts=[], reason=reason)
         c = data["choices"][0]["message"].get("content", "").strip()
         if not c:
-            return []
+            reason = "provider returned empty model content"
+            print(f"  Batch response error: {reason}")
+            return BatchResult(ok=False, posts=[], reason=reason)
         # Extract JSON from response
         json_match = re.search(r'\{.*\}', c, re.DOTALL)
         if not json_match:
-            print(f"  Could not parse batch response: {c[:150]}")
-            return []
+            reason = "model response was not valid JSON"
+            print(f"  Batch response error: {reason}")
+            return BatchResult(ok=False, posts=[], reason=reason)
         result = json.loads(json_match.group())
-        posts = result.get("posts", [])
+        if not isinstance(result, dict) or not isinstance(result.get("posts"), list):
+            reason = "model JSON did not contain a posts array"
+            print(f"  Batch response error: {reason}")
+            return BatchResult(ok=False, posts=[], reason=reason)
+        allowed_ids = {article["id"] for article in articles}
         results = []
-        for p in posts:
-            post_text = p.get("post", "").strip()
+        for post in result["posts"]:
+            if not isinstance(post, dict):
+                continue
+            post_id = post.get("id")
+            if isinstance(post_id, str) and post_id.isdecimal():
+                post_id = int(post_id)
+            if post_id not in allowed_ids:
+                continue
+            post_text = post.get("post", "").strip()
             if post_text and "NOPE" not in post_text:
                 cleaned = cleanup_post(post_text)
                 if cleaned:
-                    results.append((p["id"], cleaned))
-        return results
+                    results.append((post_id, cleaned))
+        return BatchResult(ok=True, posts=results)
     except Exception as e:
-        print(f"  Batch LLM error: {e}")
-        return []
+        reason = f"{type(e).__name__}: {e}"
+        print(f"  Batch LLM error: {reason}")
+        return BatchResult(ok=False, posts=[], reason=reason)
 
 def insert(cid, pid, msg, link):
     # Defense in depth: never insert a blog article without its URL. A post
@@ -805,49 +874,60 @@ def main():
     total_api_calls = 0
     for cid, matches in client_matches.items():
         cname = matches[0][1]
-        # Collect just the articles (with priority) for this client
         matched_arts = [m[0] for m in matches]
         if cid == 1:
-            # PDH is intentionally strict and gets one small LLM call at most.
-            batch = select_pdh_articles_with_budget(matched_arts)
+            # Apply the owner-benefit gate before ranking so the small LLM
+            # budget is spent on actionable content rather than release noise.
+            eligible_arts = [
+                article for article in matched_arts
+                if is_pdh_wordpress_woocommerce_article(article)
+            ]
+            eligible_ids = {article["id"] for article in eligible_arts}
+            for article in matched_arts:
+                if article["id"] not in eligible_ids:
+                    bw(["read", str(article["id"])])
+            batch = select_pdh_articles_with_budget(eligible_arts)
+            print(
+                f"\n  [{cname}] Owner-relevant candidates: {len(eligible_arts)} "
+                f"of {len(matched_arts)} keyword matches; reviewing {len(batch)}"
+            )
             if not batch:
-                print(f"\n  [{cname}] No strict WordPress/WooCommerce matches; 0 API calls")
+                print(f"  [{cname}] No owner-actionable WordPress/WooCommerce articles")
                 continue
-            print(f"\n  [{cname}] One budgeted batch: {len(batch)} articles -> LLM...", end=" ")
-            results = llm_process_batch(batch, cname, key)
-            total_api_calls += 1
             batches = [batch]
         else:
             batches = [matched_arts[i:i+BATCH_SIZE] for i in range(0, len(matched_arts), BATCH_SIZE)]
-            results = []
 
         for batch_index, batch in enumerate(batches):
-            if cid != 1:
-                print(f"\n  [{cname}] Batch {batch_index+1}/{len(batches)}: {len(batch)} articles -> LLM...", end=" ")
-                results = llm_process_batch(batch, cname, key)
-                total_api_calls += 1
+            print(f"\n  [{cname}] Batch {batch_index+1}/{len(batches)}: {len(batch)} articles -> LLM...", end=" ")
+            batch_result = llm_process_batch(batch, cname, key)
+            total_api_calls += 1
+            if not batch_result.ok:
+                print(f"failed; leaving {len(batch)} article(s) unread for retry ({batch_result.reason})")
+                continue
+
+            results = batch_result.posts
             if results:
                 for art_id, post_text in results:
-                    # Resolve the article URL. The LLM echoes article IDs from the
-                    # prompt, but free-tier models can return a wrong/absent ID —
-                    # look up against ALL articles from this scan (not just the
-                    # batch) so a mismatched ID still resolves to a real URL.
+                    # Resolve the article URL against this scan so invalid model
+                    # IDs cannot create orphaned content-pool entries.
                     art = all_art_by_id.get(art_id)
                     url = (art.get("url") or "").strip() if art else ""
                     if not url:
-                        print(f"\n    ! Article {art_id}: no URL resolvable (bad LLM article ID) — skipped insert (would post with a 'link in comments' caption but no link)")
+                        print(f"\n    ! Article {art_id}: no URL resolvable — skipped insert")
                         continue
-                    pid = matches[0][2]  # personality_id
+                    pid = matches[0][2]
                     if insert(cid, pid, post_text, url):
                         added += 1
                         print(f"\n    + Added article {art_id}")
                     else:
-                        print(f"\n    - Article {art_id} already exists")
-                # Mark used articles as read
-                for art_id, _ in results:
-                    bw(["read", str(art_id)])
+                        print(f"\n    - Article {art_id} already exists or failed insert checks")
             else:
-                print("no posts generated")
+                print(f"valid editorial rejection: 0 of {len(batch)} candidates accepted")
+
+            # A valid response completes review even when it rejects every
+            # candidate. Transport or parse errors above remain retryable.
+            mark_reviewed_articles_read(batch, batch_result)
     
     # Mark any unmatched articles as read too so they don't accumulate
     matched_ids = set()

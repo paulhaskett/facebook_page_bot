@@ -3,7 +3,7 @@
 import importlib.util
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 MODULE_PATH = Path(__file__).parent / "scripts" / "blog-to-fb.py"
 spec = importlib.util.spec_from_file_location("blog_to_fb", MODULE_PATH)
@@ -108,6 +108,113 @@ class BlogPipelineTests(unittest.TestCase):
             {"id": 1, "title": "Generic hosting advice", "url": "https://example.test/1"}
         ])
         self.assertEqual(selected, [])
+
+    def test_owner_facing_monitoring_survives_developer_taxonomy(self):
+        article = {
+            "title": "SiteWon monitors WordPress sites and fixes site-health problems",
+            "categories": ["Developers", "Website Management", "WordPress Plugins"],
+            "url": "https://wpmayor.com/sitewon-wordpress-site-monitoring/",
+            "_priority": 5,
+        }
+        self.assertTrue(blog_to_fb.is_pdh_wordpress_woocommerce_article(article))
+
+    def test_pre_release_notice_is_not_an_owner_advice_candidate(self):
+        article = {
+            "title": "WordPress 7.2 Release Candidate 3",
+            "categories": ["Development", "Releases"],
+            "url": "https://wordpress.org/news/2026/11/wordpress-7-2-release-candidate-3/",
+            "_priority": 5,
+        }
+        self.assertFalse(blog_to_fb.is_pdh_wordpress_woocommerce_article(article))
+
+    def test_owner_actionable_topics_rank_ahead_of_release_news(self):
+        articles = [
+            {"id": "release", "title": "WordPress 7.2 Release Candidate 3",
+             "categories": ["Development", "Releases"], "_priority": 5},
+            {"id": "event", "title": "Join the WordPress 7.2 Release Celebration Livestream",
+             "categories": ["Events"], "_priority": 5},
+            {"id": "monitoring", "title": "SiteWon monitors WordPress sites and fixes site-health problems",
+             "categories": ["Developers", "Website Management", "WordPress Plugins"], "_priority": 5},
+            {"id": "personas", "title": "How to build ecommerce buyer personas that improve product pages",
+             "url": "https://woocommerce.com/posts/example-buyer-personas-online-store/",
+             "_priority": 5},
+            {"id": "backup", "title": "WordPress backup checklist for small business owners",
+             "_priority": 5},
+        ]
+        selected = blog_to_fb.select_pdh_articles_with_budget(articles)
+        self.assertEqual([article["id"] for article in selected],
+                         ["monitoring", "personas", "backup"])
+
+    def test_llm_valid_empty_response_is_completed_review(self):
+        class Response:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"choices": [{"message": {"content": '{"posts": []}'}}]}
+
+        article = {
+            "id": 2095,
+            "title": "SiteWon monitors WordPress sites and fixes site-health problems",
+            "categories": ["Developers", "WordPress Plugins"],
+            "url": "https://wpmayor.com/sitewon-wordpress-site-monitoring/",
+            "_priority": 5,
+        }
+        with patch.object(blog_to_fb.requests, "post", return_value=Response()) as request:
+            result = blog_to_fb.llm_process_batch([article], "PDH Web Development", "test-key")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.posts, [])
+        prompt = request.call_args.kwargs["json"]["messages"][1]["content"]
+        self.assertIn("Feed categories (noisy metadata", prompt)
+        self.assertIn("do not reject an otherwise relevant article solely", prompt)
+
+    def test_llm_normalizes_string_article_ids(self):
+        class Response:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"choices": [{"message": {"content":
+                    '{"posts": [{"id": "2095", "post": "Check your WordPress site health regularly."}]}'
+                }}]}
+
+        article = {"id": 2095, "title": "WordPress site monitoring", "_priority": 5}
+        with patch.object(blog_to_fb.requests, "post", return_value=Response()):
+            result = blog_to_fb.llm_process_batch([article], "PDH Web Development", "test-key")
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.posts), 1)
+        self.assertEqual(result.posts[0][0], 2095)
+
+    def test_llm_http_error_is_retryable_failure(self):
+        class Response:
+            status_code = 503
+
+            @staticmethod
+            def json():
+                return {"error": {"message": "temporary provider failure"}}
+
+        article = {"id": 2095, "title": "WordPress site monitoring", "_priority": 5}
+        with patch.object(blog_to_fb.requests, "post", return_value=Response()):
+            result = blog_to_fb.llm_process_batch([article], "PDH Web Development", "test-key")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.posts, [])
+        self.assertIn("HTTP 503", result.reason)
+
+    def test_valid_empty_editorial_result_marks_batch_read(self):
+        result = blog_to_fb.BatchResult(ok=True, posts=[])
+        articles = [{"id": 2095}, {"id": 2086}]
+        with patch.object(blog_to_fb, "bw") as read_article:
+            blog_to_fb.mark_reviewed_articles_read(articles, result)
+        self.assertEqual(read_article.call_args_list, [
+            call(["read", "2095"]),
+            call(["read", "2086"]),
+        ])
+
+    def test_failed_editorial_request_leaves_batch_retryable(self):
+        result = blog_to_fb.BatchResult(ok=False, posts=[], reason="temporary API error")
+        with patch.object(blog_to_fb, "bw") as read_article:
+            blog_to_fb.mark_reviewed_articles_read([{"id": 2095}], result)
+        read_article.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -14,14 +14,24 @@ This document describes the full feature set and requirements for the Facebook P
 - Per-client brand style (colours, fonts, logo)
 
 ### 1.2 Automated Posting
-- 3 posts per day per client (configurable hours: default 9am, 1pm, 7pm UTC)
-- Content selected from personality-weighted templates
-- Branded image generated per post (Tron/Matrix style)
+- Scheduled by n8n: daily regular posts at 09:00, 13:00, and 19:00 UTC for active, unpaused clients
+- Separate n8n video workflow: Sundays at 11:00 UTC; video is not part of the daily regular-post rotation
+- Content selected from the client pool or personality templates, with recent-history duplicate prevention
+- Branded images generated for regular image posts (Tron/Matrix style)
 - **ASCII art posting:** `--ascii` flag renders pyfiglet text as a CRT terminal-style image
 - Links posted as first comment (not in post body — Facebook penalises link posts)
-- Posts logged to database with type tracking
+- Posts and attempts logged to the database; no-fresh-content is a deliberate skip, not a token error
 
-### 1.3 Personality System
+### 1.3 Blog-to-Facebook Content Intake
+- Separate Hermes cron job scans RSS at 09:00 and 14:00 UTC and adds accepted drafts to per-client content pools; it does not publish
+- PDH flow: 5-tier keyword match → owner-topic gate → stable relevance ranking → at most one OpenRouter request with at most three articles → domain/content checks before pool insertion
+- Semantic rejection uses title and any supplied summary/description; feed categories, feed names, and URLs are context, not stand-alone rejection signals
+- The deterministic gate requires a practical owner topic (e.g. monitoring/maintenance, uptime, SSL/domain expiry, backups, checkout, buyer personas, product pages) plus platform or owner context
+- A valid empty model `posts` result completes review and marks that batch read; provider/HTTP/parse failures stay retryable
+- The parser may provide no article summary or description; do not assume these fields are populated
+- Running the wrapper is not a dry run: it scans/marks feed items, calls OpenRouter, and may write pool rows
+
+### 1.4 Personality System
 - 6 personality presets:
   1. Professional & Helpful (PDH default)
   2. Friendly & Casual
@@ -33,14 +43,14 @@ This document describes the full feature set and requirements for the Facebook P
 - Per-client personality overrides via content_pools table
 - Auto-suggestion of personality based on business category
 
-### 1.4 Comment Replies
+### 1.5 Comment Replies
 - Check for new comments every 2 hours
 - Hierarchical thread traversal — replies to latest human comment
 - Template-based replies matched to personality tone
 - AI-powered replies (optional, per-client)
 - "[auto reply]" disclosure on generic/question replies
 
-### 1.5 AI Reply System
+### 1.6 AI Reply System
 - Optional per-client toggle (`ai_replies_enabled`)
 - Daily rate limit per client (`ai_daily_limit`, default 5)
 - Spam filter before API call
@@ -48,7 +58,7 @@ This document describes the full feature set and requirements for the Facebook P
 - Full conversation context passed to AI
 - Usage logged to `ai_reply_log` table
 
-### 1.6 Dashboard
+### 1.7 Dashboard
 - Dark-themed web UI at http://192.168.0.77:8080
 - Client list with status, personality, post count
 - Add/edit/delete clients
@@ -58,7 +68,7 @@ This document describes the full feature set and requirements for the Facebook P
 - Floating chat panel for AI assistance
 - Auto-refresh every 30 seconds
 
-### 1.7 Security
+### 1.8 Security
 - Content safety filter (Facebook Community Standards)
 - False advertising filter (no fabricated claims, fake stats, guarantees, urgency)
 - HTTPS for all API calls
@@ -85,13 +95,9 @@ Each client can now have their own AI provider configuration:
 
 **Dashboard:** Provider dropdown, model input, masked API key input, base URL input.
 
-### 2.2 Multi-Client Cron Jobs — IMPLEMENTED ✅
+### 2.2 Multi-Client Publishing — IMPLEMENTED
 
-Single cron job per time slot iterates all active, non-paused clients:
-- `fb-post-all.sh` — runs at 9am/1pm/7pm UTC for all clients
-- `fb-replies-all.sh` — runs every 2 hours for all clients
-- 2-second delay between clients to avoid rate limits
-
+The active n8n daily workflow iterates active, unpaused clients and calls the Page Manager post endpoint at 09:00/13:00/19:00 UTC. A separate weekly workflow calls the video-generation endpoint on Sundays at 11:00 UTC. The legacy Hermes `fb-post-all.sh` jobs remain paused; `fb-replies-all.sh` still runs every two hours.
 ### 2.3 Per-Client Posting Schedule
 **Current:** All clients post at 9am/1pm/7pm UTC.
 
@@ -138,7 +144,7 @@ All development must follow security-first principles. Security is baked in from
 - No fake urgency
 
 ### 3.6 Network Security
-- Dashboard accessible on LAN only (no port forwarding)
+- Dashboard access uses loopback/SSH or the authenticated pinned HTTPS reverse proxy; do not expose the app port directly
 - All Facebook API calls over HTTPS
 - Certificate validation enabled
 
@@ -183,16 +189,17 @@ fb-dashboard/
 4. Falls back to personality templates if no custom content
 
 ### 4.4 Testing
-- Manual post: Click "Post Now" on client in dashboard
-- Manual reply check: Click "Check Replies"
-- Token health: Click "Check Token"
-- Cron scripts can be run manually: `/opt/data/scripts/fb-post.sh`
+- Manual replies and token health may be checked from the dashboard.
+- The dashboard “Post Now” action publishes live; use it only when a real post is intended, not as a smoke test.
+- Verify posting logic with tests that stub the Facebook request boundary; never use the live publishing endpoint as a test.
+- The blog refill wrapper is not a dry run: it scans/marks RSS items, calls OpenRouter, and may write content-pool rows.
 
-### 4.5 Cron Job Maintenance
-- View jobs: `cron tool action=list`
-- Update job: `cron tool action=update job_id=<id>`
-- Scripts must be in `/opt/data/scripts/`
-- Scripts use `no_agent: true` (no LLM, just run and report stdout)
+### 4.5 Automation Maintenance
+- Hermes schedules: `hermes -p default cron list`; recent runs: `hermes -p default cron runs --limit 10 <job_id>`.
+- n8n owns scheduled Facebook publishing; inspect its executions before changing credentials.
+- The three legacy Hermes Facebook post jobs remain paused; do not resume them while n8n owns publishing.
+- Project scripts live in `/projects/fb-page-manager/scripts/`; inspect the active cron wrapper before running it manually.
+- See `docs/STATE.md` and the `n8n-automation` skill for the current workflow map and troubleshooting process.
 
 ---
 

@@ -9,7 +9,7 @@ A multi-client Facebook Page management dashboard running on a Raspberry Pi (192
 ```
 Raspberry Pi (192.168.0.77)
 ├── Flask Dashboard (port 8080) — /projects/fb-page-manager/app.py
-├── Cron Jobs (7 total) — posting, replies, watchdog, blog pipeline, performance
+├── Automation — n8n publishing workflows + Hermes refill/replies/watchdogs
 ├── SQLite Database — /projects/fb-page-manager/dashboard.db
 ├── Personality Engine — /projects/fb-page-manager/personality.py
 ├── Posting Script — /projects/fb-page-manager/run_client.py
@@ -43,35 +43,38 @@ Raspberry Pi (192.168.0.77)
 - Personality: 1 (Professional & Helpful)
 - AI replies: enabled, 5/day limit
 - Brand style: Tron/Matrix theme (dark bg, accent)
-- Cron: scheduled posts via `fb-post-all.sh` at 9am/1pm/7pm UTC
+- Publishing: n8n daily regular-post workflow at 09:00, 13:00, and 19:00 UTC; separate weekly video workflow Sunday at 11:00 UTC.
 
 **Megaspa Hot Tubs** (client ID 2) — UK Hot Tub & Swim Spa Retailer
 - Personality: configurable
-- Cron: scheduled posts via `fb-post-all.sh` at 9am/1pm/7pm UTC
+- Publishing: n8n daily regular-post workflow at 09:00, 13:00, and 19:00 UTC; separate weekly video workflow Sunday at 11:00 UTC.
 - Pool/spa content gated to this client (see Blog-to-FB Pipeline section)
 
-## Cron Jobs
-| Job | Schedule | Purpose |
-|-----|----------|---------|
-| FB Morning Post | 9:00 UTC daily | Posts to all active clients |
-| FB Lunch Post | 13:00 UTC daily | Posts to all active clients |
-| FB Evening Post | 19:00 UTC daily | Posts to all active clients |
-| FB Check All Replies | Every 2 hours | Checks and replies to comments |
-| Blog-to-Facebook Pipeline | 9:00 UTC daily | Scans RSS, generates posts, fills content pool |
-| Daily Follower Tracking | 8:00 UTC daily | Snapshots follower/post metrics |
-| FB Dashboard Watchdog | Every 5 min | Restarts dashboard if down |
-| Facebook Weekly Insights | Weekly | Performance summary report |
+## Scheduled Automation
+
+| Owner | Job | Schedule (UTC) | Purpose |
+|---|---|---|---|
+| n8n | FB Daily Post Rotation | 09:00, 13:00, 19:00 daily | Calls the Page Manager post API for active, unpaused clients |
+| n8n | FB Weekly Video Post | Sunday 11:00 | Generates and posts a video for active, unpaused clients |
+| Hermes cron | Blog-to-Facebook Pipeline | 09:00 and 14:00 daily | Scans RSS and refills the content pool; does not publish |
+| Hermes cron | FB Check All Replies | Every 2 hours | Checks and replies to comments |
+| Hermes cron | Daily Follower Tracking | 08:00 daily | Snapshots follower/post metrics |
+| Hermes cron | FB Dashboard Watchdog | Every 5 minutes | Checks/restarts Flask if down |
+
+The three legacy Hermes Facebook posting jobs remain paused. n8n is the sole
+scheduled publisher. The blog refill and publishing schedules are separate: a
+successful refill run does not prove a post was published.
 
 ## Cron Job Scripts
 
-Located in `/projects/fb-page-manager/scripts/` (symlinked from
-`/opt/data/scripts/` for Hermes cron resolution):
-- `fb-post-all.sh` — runs `run_client.py` `post` for every active client
-- `fb-replies-all.sh` — runs `run_client.py` `check_replies` for every client
-- `blog-to-fb.sh` / `blog-to-fb-cron.sh` — runs the blog pipeline
+Located in `/projects/fb-page-manager/scripts/`:
+- `fb-post-all.sh` — legacy Hermes publisher; its three scheduled jobs are paused
+- `fb-replies-all.sh` — Hermes reply checks, every 2 hours
+- `blog-to-fb.sh` / `blog-to-fb-cron.sh` — Hermes blog pool refill, 09:00 and 14:00 UTC
 - `track-fb-performance.sh` — daily follower + post-metric snapshot
 - `fb-watchdog.sh` — checks port 8080, restarts Flask if down
 
+Scheduled publishing is in n8n; see the table above.
 ## Database Schema
 
 ### clients table
@@ -126,7 +129,7 @@ Tracks AI reply usage — id, client_id, commenter, comment_text, reply_text, to
 - **Global content safety filter** (`personality.py` → `check_content_safety()`) — applies to ALL clients, ALL personalities, and ALL content types with no exceptions
 - False advertising filter blocks ALL fabricated client anecdotes, fake statistics, absolute guarantees, and fake urgency
 - Every post is checked before publishing — if all 5 content attempts fail the safety check, the post is skipped
-- Dashboard accessible on local LAN only (no external exposure)
+- Dashboard access is Basic-Auth protected through loopback/SSH or the pinned HTTPS reverse proxy; the app port is not directly internet-facing
 - No secrets in code — tokens stored in database, API keys in .env
 
 ## Content Safety (Global)
@@ -149,12 +152,48 @@ All content passes through a global safety filter before posting. This cannot be
 ## Blog-to-Facebook Pipeline
 
 The blog pipeline (`scripts/blog-to-fb.py`) scans RSS feeds in
-`blogwatcher-cli`, keyword-matches articles to active clients, batches
-them through OpenRouter (`openrouter/free`), and inserts the generated
-Facebook posts into the per-client content pool. Runs once daily at
-9am UTC via `blog-to-fb-cron.sh`.
+`blogwatcher-cli`, keyword-matches articles to active clients, batches eligible
+candidates through OpenRouter (`openrouter/free`), and inserts accepted drafts
+into the per-client content pool. It runs at 09:00 and 14:00 UTC via
+`blog-to-fb-cron.sh`; it does not publish.
 
-### Audience Gating (2026-08-14)
+### Current relevance-gate behavior (updated 2026-11-27)
+
+The pipeline still scans RSS and uses one bounded OpenRouter call, but the
+November 25 recovery left a false-negative path: article categories such as
+`Developers` and `WordPress Plugins` were included in semantic rejection text.
+This incorrectly blocked the SiteWon site-monitoring article even though its
+title described useful WordPress maintenance for site owners. The earlier
+high-priority admission also let release/news items consume the small LLM batch.
+
+The current implementation in `scripts/blog-to-fb.py`:
+
+- applies negative semantic checks to title and any actual summary/description;
+  categories, feed names, and URLs are contextual hints, not vetoes;
+- requires a practical owner topic (monitoring, maintenance, uptime, SSL/domain
+  expiry, backups, checkout, buyer personas, product pages, etc.) plus platform
+  or owner context;
+- ranks owner-actionable articles before applying the three-article, one-call
+  budget; WordPress mentions and priority keywords alone are insufficient;
+- tells the LLM not to reject solely on feed-category labels;
+- distinguishes a valid empty `posts` response from HTTP/provider/parse errors.
+  Successfully reviewed batches are marked read; failed calls stay retryable.
+
+The current `get_articles()` parser reads titles and feed metadata; summaries
+and descriptions may be absent. The LLM response is not retained per article,
+so a `0 posts generated` result does not establish why each candidate was
+rejected. Do not label items as LLM-rejected unless they were in the submitted
+batch.
+
+Verification on 2026-11-27: 16 pipeline tests and 7 duplicate-prevention tests
+passed; compilation and `git diff --check` passed. A read-only preview of the
+current 30 unread articles found 30 keyword matches and two owner-relevant LLM
+candidates: SiteWon WordPress monitoring and WooCommerce buyer-persona guidance.
+No live OpenRouter request or pool mutation was made after this change. The next
+refill run is scheduled for 2026-11-28 09:00 UTC; verify its output and newly
+enabled pool rows before relying on a scheduled post.
+
+## Audience Gating (2026-08-14)
 
 The pipeline enforces relevance at two stages so PDH's clients see
 only WordPress/WooCommerce/business content (not generic tech news)
@@ -202,6 +241,16 @@ cleaned up after each run) exercises both Stage 1 (`kw_match`) and
 Stage 2 (`insert`) gates against a temp SQLite DB. 31 cases pass, 0
 fail across PDH-allowed/PDH-blocked/Megaspa-allowed/Megaspa-blocked
 branches.
+
+## Resolved Issues
+
+- **Literal `\n` in posts (2026-11-19):** one `personality.py` story template
+  used `\\n` (double backslash), which Python renders as the characters
+  backslash+n and Facebook prints verbatim. Corrected the template and added
+  normalisation in `run_client.py` `cleanup_post_text()` (all automated posts)
+  and `app.py` `normalise_line_breaks()` (`/post-manual`, `/content-pools`).
+  Diagnostic: `SELECT count(*) FROM posts WHERE message LIKE '%'||char(92)||'n%';`
+  should return 0. Editing `app.py` requires `bash scripts/restart.sh`.
 
 ## Known Issues
 

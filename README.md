@@ -29,7 +29,7 @@ python3 database.py
 python3 app.py
 ```
 
-The dashboard will be available at `http://192.168.0.77:8080`.
+The dashboard runs locally at `http://localhost:8080`. Remote browser access uses the authenticated HTTPS proxy `https://fb-page-bot.haskhomelab.duckdns.org`; direct LAN HTTP access is blocked.
 
 ### Environment Setup
 Create `/opt/data/.env`:
@@ -52,16 +52,14 @@ print(Fernet.generate_key().decode())
 5. Select personality (auto-suggested)
 6. Save
 
-### Cron Jobs
-The system uses 6 cron jobs for automation. See `docs/PROJECT_OVERVIEW.md` for details.
+### Automation
+n8n owns scheduled Facebook publishing; Hermes cron handles blog-to-pool refill, replies, and follower tracking. See `docs/STATE.md` for the current schedule and handover.
 
-Manual post test:
-```bash
-/opt/data/scripts/fb-post.sh
+Manual posting
 
-# Or post with ASCII art terminal-style image:
-cd /projects/fb-page-manager && /projects/fb-page-manager/venv/bin/python3 run_client.py 1 post --ascii
-```
+Scheduled publishing is owned by n8n. The legacy Hermes post jobs are paused.
+The dashboard's “Post Now” action publishes to Facebook immediately; use it only
+when an actual live post is intended. Do not use a publishing route as a test.
 
 Manual reply check:
 ```bash
@@ -70,49 +68,29 @@ cd /projects/fb-page-manager && /projects/fb-page-manager/venv/bin/python3 run_c
 
 ## Blog-to-Facebook Pipeline
 
-The Blog-to-FB pipeline (`scripts/blog-to-fb.py`) scans RSS feeds in
-`blogwatcher-cli`, keyword-matches articles to active clients, batches
-them through OpenRouter, and inserts the generated Facebook posts into
-the per-client content pool. Runs once daily at 9am UTC.
+The script `scripts/blog-to-fb.py` scans RSS articles and adds accepted drafts to the client content pool; it does not publish
+them. The active Hermes refill job runs at 09:00 and 14:00 UTC. n8n owns
+publishing: the regular post workflow runs at 09:00, 13:00, and 19:00 UTC, and
+the separate video workflow runs Sundays at 11:00 UTC.
 
-**Audience gating (updated 2026-09-21):** The pipeline enforces strict relevance
-at multiple stages. PDH now accepts only clearly WordPress or WooCommerce
-content; generic business, hosting, SEO, AI, security, marketing, and tech
-articles are rejected before they can consume an AI call. Megaspa continues
-to receive only pool/spa/hot-tub content:
+For PDH, the pipeline uses a 5-tier keyword match, then requires a concrete
+owner-facing topic such as site monitoring/maintenance, uptime, SSL or domain
+expiry, backups, accessibility, checkout, buyer personas, or product pages.
+Categories, feed names, and URLs may support platform context but cannot by
+themselves veto relevant article text or establish owner benefit. Eligible
+articles are ranked by owner-actionable signals before the single OpenRouter
+call (maximum three articles). The LLM remains the final editorial check;
+WordPress release candidates and developer implementation content should not
+become owner-facing posts merely because they mention WordPress.
 
-**Free-tier credit protection:** PDH uses a deterministic WordPress/WooCommerce
-allowlist before OpenRouter, makes at most one AI call per daily blog run,
-processes no more than three articles per run, and permits at most two AI
-comment replies per day. If no strict matches are found, the blog run makes
-zero AI calls.
+The feed parser currently provides titles and feed metadata; summaries or
+article descriptions may be absent. A valid model response with an empty
+`posts` list completes review and marks that batch read; provider, HTTP, or parse
+failures remain retryable. Logs distinguish these outcomes. Do not infer
+per-article rejection reasons when the model response was not retained.
 
-1. **Keyword filter** (`kw_match()`) — 5-tier priority vocabulary
-   (`priority`, `medium`, `low`, `ai_low`, `occasional`) plus an
-   extensive `excl` list. Generic dev-tutorial terms (`tutorial`,
-   `javascript`, `react`, `python`, `node`, `cve`, `exploit`,
-   `zero day`, `ai safety`, `ai ethics`, etc.) were removed in
-   favour of strict WP/Woo/business vocabulary (`web design`,
-   `web hosting`, `managed hosting`, `core web vitals`, `local seo`,
-   `wcag`, `gdpr`, etc.).
-2. **Domain insert-time lockdown** (`insert()`) — PDH (cid=1) blocks
-   pool/spa URLs outright and only allows WP/Woo URL paths on
-   normally non-target dev-tutorial domains (e.g. `sitepoint.com/wordpress`).
-   Megaspa (cid=2) blocks WP/Woo/business URLs outright; only pool/spa
-   content from Pool Magazine and Marquis Hot Tubs is queued.
-
-**Removed source feeds (2026-08-14):** TechCrunch, FreeCodeCamp,
-SitePoint, MIT Technology Review, LogRocket, David Walsh, A List
-Apart — all replaced or made redundant with stricter keyword rules +
-domain lockdown.
-
-**Tracked feeds (currently 17):** WordPress.org News, WordPress Dev
-Blog, WPBeginner, WPTavern, WPMayor, WPMUDEV, WooCommerce Blog,
-WooCommerce Dev, Kinsta Blog, Elegant Themes (Divi), Smashing
-Magazine, CSS-Tricks, web.dev, SmallBusiness UK, Startups UK,
-Pool Magazine, Marquis Hot Tubs Blog.
-
-Manual run:
+Manual run (not a dry run; scans/marks feed items, calls OpenRouter, and may
+write the content pool):
 ```bash
 cd /projects/fb-page-manager && ./scripts/blog-to-fb.sh
 ```
@@ -121,9 +99,10 @@ cd /projects/fb-page-manager && ./scripts/blog-to-fb.sh
 
 | Document | Description |
 |----------|-------------|
-| `docs/PROJECT_OVERVIEW.md` | System architecture, file structure, cron jobs, database schema |
+| `docs/PROJECT_OVERVIEW.md` | System architecture, scheduled automation, database schema |
 | `docs/REQUIREMENTS.md` | Feature specification, planned features, dev guidelines |
 | `docs/SECURITY.md` | Security policy, input validation, API key management |
+| `docs/STATE.md` | Current verified handover, open checks, next actions |
 
 ## Personality System
 
@@ -148,15 +127,9 @@ When enabled per client (`ai_replies_enabled = 1`):
 - Full conversation thread context is passed to AI
 - All usage is logged to `ai_reply_log`
 
-### ⚠️ Per-Client AI Provider — NOT YET IMPLEMENTED
+### Per-Client AI Provider — IMPLEMENTED
 
-Currently all AI replies use the global OpenRouter key. The system needs per-client provider settings:
-- `ai_provider` — which AI service (openrouter, anthropic, custom)
-- `ai_api_key` — client's own key (encrypted at rest)
-- `ai_model` — model identifier
-- `ai_base_url` — custom API endpoint
-
-See `docs/REQUIREMENTS.md` section 2.1 for full specification.
+Each client can store its own AI provider, encrypted API key, model, and base URL. Keys are encrypted with Fernet using `FB_ENCRYPT_KEY`; the client-specific key takes priority over the global fallback. See `docs/REQUIREMENTS.md` section 2.1 and `docs/SECURITY.md`.
 
 ## Security
 
@@ -164,32 +137,42 @@ See `docs/REQUIREMENTS.md` section 2.1 for full specification.
 - Input sanitisation on all user inputs
 - Content safety filter blocks prohibited content
 - False advertising filter blocks fabricated claims
-- Dashboard accessible on LAN only
+- Dashboard access is authenticated via the pinned HTTPS reverse proxy; the app port is not directly exposed to the internet
 - API keys encrypted at rest
 
 See `docs/SECURITY.md` for full security policy.
 
 ## Troubleshooting
 
-### Cron job fails with "script not found"
-Scripts must be in `/opt/data/scripts/` with `.sh` extension and `750` permissions.
+### Cron script fails with "script not found"
+Project scripts are under `/projects/fb-page-manager/scripts/`; the old `/opt/data/scripts/` instructions are obsolete. Check the active Hermes job with `hermes -p default cron list` and resolve the named script there.
 
-### Cron job fails with "HTTP 429"
-OpenRouter rate limit hit. Posting jobs use `no_agent: true` to avoid this. AI replies have daily limits.
+### Blog refill reports an error or adds no posts
+A successful Hermes job only means its script exited successfully. Read the captured output under `/home/pi/.hermes/cron/output/5014eb68a27c/`, distinguish a valid zero-draft review from an HTTP/provider/parse failure, then verify enabled content-pool rows. Do not rotate the Facebook token on a Page Manager `No fresh content in recent-history window` skip.
 
-### No posts appearing
-1. Check Facebook Page token is valid (dashboard → Check Token)
-2. Check cron job last status
-3. Manually run: `/opt/data/scripts/fb-post.sh`
-4. Check `dashboard.db` → posts table
+### n8n post fails or no Facebook post appears
+Inspect the latest execution for workflow `ce3NL4XE9uTtopt6`, then check the Page Manager `post_attempts` row for its reason and compare eligible pool items with recent-post history. A generic HTTP 400 can represent a deliberate content skip, not a Facebook-token error. See `docs/STATE.md` for the current handover.
+
+### OpenRouter rate limit
+OpenRouter is used by the blog-refill and optional AI-reply paths; n8n's Facebook publish request itself does not use OpenRouter. Inspect the refill log/API error and retry according to the next schedule rather than changing the publisher.
 
 ### Dashboard not loading
 1. Check Flask is running: `curl -s http://localhost:8080/`
-2. Check watchdog: `/opt/data/scripts/fb-watchdog.sh`
-3. Restart manually: `cd /projects/fb-page-manager && /projects/fb-page-manager/venv/bin/python3 app.py`
+2. Check the watchdog: `bash /projects/fb-page-manager/scripts/fb-watchdog.sh`
+3. Restart manually: `bash /projects/fb-page-manager/scripts/restart.sh`
+
+### Posts show literal `\n` instead of line breaks
+A Python template with `\\n` (double backslash) becomes literal backslash+n —
+Facebook prints it as text. Fixed 2026-11-19: the offending `personality.py`
+story template was corrected, `run_client.py` `cleanup_post_text()` now
+normalises escapes for all automated posts, and `app.py`
+`normalise_line_breaks()` cleans `/post-manual` and `/content-pools` payloads
+at ingest. Restart the dashboard after editing `app.py`:
+`bash scripts/restart.sh`. Diagnostic:
+`SELECT count(*) FROM posts WHERE message LIKE '%'||char(92)||'n%';` (want 0).
 
 ### Duplicate personality content
-The weighted random selector avoids repeats for the last 15 posts. With 31 templates for personality 1, you get about 10 unique days before any repeat.
+Automated posting excludes the last 90 posts from candidate selection. If every custom-pool and personality-template candidate is within that recent-history window, Page Manager skips rather than repeats; inspect `post_attempts.reason` and replenish fresh content.
 
 ## Facebook App Setup
 

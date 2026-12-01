@@ -744,7 +744,7 @@ def generate_product_content_pool(client_id, max_items=6):
 
 def generate_video_for_pool(client_id, dry_run=False):
     """Generate a video and add it to the client's content pool. Returns (pool_id, video_path, error)."""
-    from video_gen import generate_video_for_client, scrape_website, generate_hyperframes_script
+    from video_gen import scrape_website, generate_hyperframes_script
     from database import get_client, add_video_to_pool, update_pool_video_path
     
     client = get_client(client_id)
@@ -777,8 +777,14 @@ def generate_video_for_pool(client_id, dry_run=False):
         video_path="",  # Will update after generation
     )
     
-    # Now generate the actual video (post directly if not dry_run)
-    video_path, video_id, err = generate_video_for_client(client_id, dry_run=dry_run)
+    # Generate the video through the shared lock-aware publisher so a
+    # non-dry-run caller cannot bypass the per-client concurrency guard.
+    from run_client import do_video_post
+    from post_lock import PostAlreadyInProgress, PostLockUnavailable
+    try:
+        video_path, video_id, err = do_video_post(client_id, dry_run=dry_run)
+    except (PostAlreadyInProgress, PostLockUnavailable) as error:
+        return pool_id, None, str(error)
     
     if video_path:
         update_pool_video_path(pool_id, video_path)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Watchdog: check if Facebook dashboard is running on port 8080, restart if not
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/)
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health)
 if [ "$HTTP_CODE" = "200" ]; then
     exit 0
 fi
@@ -18,7 +18,7 @@ nohup /projects/fb-page-manager/venv/bin/python3 app.py > /tmp/fb-dashboard.log 
 sleep 5
 
 # Verify
-NEW_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/)
+NEW_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health)
 echo "$(date): After restart: HTTP $NEW_CODE" >> /tmp/fb-watchdog.log
 
 [ "$NEW_CODE" = "200" ] && exit 0 || exit 1
